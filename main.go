@@ -1,0 +1,257 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const usage = `CacheTrim · Disk pressure monitor
+
+  cachetrim scan      Preview cache sizes and eligible files (default)
+  cachetrim enable    Enable five-minute checks at login on macOS
+  cachetrim status    Show the latest readings and recent alerts
+  cachetrim disable   Stop checks and remove the macOS login agent
+  cachetrim check     Take one scheduled reading, updating local history
+
+Options for scan, enable and check
+  --min-free GiB      Low-space threshold (default 15)
+  --days N            Keep files used in the last N days (default 30, minimum 7)
+  --auto LIST         Allow permanent cleanup only below the threshold
+                      Comma-separated categories. Omit for alerts only.
+  --files             Show eligible paths (scan only)
+  --notify            Send macOS notifications (check only, implicit for enable)
+
+At most 2 GiB in one batch per 24 hours. No arbitrary paths or sudo.
+`
+
+func categories() string {
+	var names []string
+	for _, r := range rules {
+		names = append(names, r.name)
+	}
+	return strings.Join(names, ",")
+}
+
+func options(command string, args []string) (policy, bool, bool, error) {
+	var p policy
+	var auto string
+	var minimum int64
+	var files, notify bool
+	fs := flag.NewFlagSet("cachetrim", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if command == "scan" || command == "enable" || command == "check" {
+		fs.Int64Var(&minimum, "min-free", 15, "")
+		fs.IntVar(&p.Days, "days", 30, "")
+		fs.StringVar(&auto, "auto", "", "")
+	}
+	if command == "scan" {
+		fs.BoolVar(&files, "files", false, "")
+	}
+	if command == "check" {
+		fs.BoolVar(&notify, "notify", false, "")
+	}
+	if err := fs.Parse(args); err != nil {
+		return p, false, false, err
+	}
+	if fs.NArg() != 0 {
+		return p, false, false, errors.New("unexpected argument, see cachetrim --help")
+	}
+	if command == "disable" || command == "status" {
+		return p, false, false, nil
+	}
+	if minimum < 1 || minimum > 1024 || p.Days < 7 || p.Days > 3650 {
+		return p, false, false, errors.New("use --min-free 1..1024 GiB and --days 7..3650")
+	}
+	p.Minimum = minimum * gib
+	if auto != "" {
+		for _, name := range strings.Split(auto, ",") {
+			valid := false
+			for _, r := range rules {
+				if r.name == name {
+					valid = true
+				}
+			}
+			if !valid || p.allows(name) {
+				return p, false, false, fmt.Errorf("invalid or repeated category %q, choose from %s", name, categories())
+			}
+			p.Auto = append(p.Auto, name)
+		}
+	}
+	return p, files, notify, nil
+}
+
+func preview(out io.Writer, r report, p policy, available int64, files bool) {
+	fmt.Fprintf(out, "CacheTrim  ·  %s free  ·  target %s  ·  %s\n", sizeOf(available), sizeOf(p.Minimum), p.mode())
+	if available < p.Minimum {
+		fmt.Fprintln(out, "Low disk space.")
+	}
+	showSizes(out, r.Sizes, r.Skipped)
+	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
+	var selected int64
+	for _, rule := range rules {
+		var count int
+		var size int64
+		for _, c := range r.Files {
+			if c.category != rule.name {
+				continue
+			}
+			count++
+			size += allocated(c.info)
+			if files {
+				fmt.Fprintf(out, "  %s  %q\n", sizeOf(allocated(c.info)), "~/"+c.name)
+			}
+		}
+		mode := "report only"
+		if p.allows(rule.name) {
+			selected += size
+			mode = "automatic"
+		}
+		fmt.Fprintf(out, "  %-6s %11s %7d files   %s\n", rule.name, sizeOf(size), count, mode)
+	}
+	fmt.Fprintf(out, "\n%s eligible in approved categories. Preview only.\n", sizeOf(selected))
+}
+
+func run(args []string) error {
+	command := "scan"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command, args = args[0], args[1:]
+	}
+	switch command {
+	case "help":
+		return flag.ErrHelp
+	case "scan", "status", "enable", "disable", "check":
+	default:
+		return errors.New("unknown command, see cachetrim --help")
+	}
+	p, files, notify, err := options(command, args)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS != "darwin" && (command == "enable" || command == "disable" || notify) {
+		return errors.New("login agents and notifications require macOS, use check with a user timer on Linux")
+	}
+	if os.Geteuid() == 0 || os.Getuid() != os.Geteuid() {
+		return errors.New("run as a regular user without sudo")
+	}
+	base, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(base) || filepath.Clean(base) != base || base == "/" {
+		return errors.New("invalid home directory")
+	}
+	home, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer home.Close()
+	info, err := home.Stat(".")
+	if err != nil {
+		return err
+	}
+	if metadata(info).Uid != uint32(os.Geteuid()) {
+		return errors.New("home directory belongs to another user")
+	}
+	now := time.Now()
+	free := func() (int64, error) { return diskFree(home) }
+	switch command {
+	case "scan":
+		n, err := free()
+		if err != nil {
+			return err
+		}
+		preview(os.Stdout, scan(home, now.Add(-time.Duration(p.Days)*24*time.Hour)), p, n, files)
+		return nil
+	case "disable":
+		if err := agent(home, p, false); err != nil {
+			return err
+		}
+		fmt.Println("Monitor disabled. Local history retained.")
+		return nil
+	}
+	const folder = ".cachetrim"
+	if command != "status" {
+		if err = home.Mkdir(folder, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
+	dir, err := openDir(home, folder)
+	if command == "status" && errors.Is(err, os.ErrNotExist) {
+		fmt.Println("No readings yet.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	info, err = dir.Stat(".")
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		return errors.New("~/.cachetrim must be private (mode 0700)")
+	}
+	switch command {
+	case "enable":
+		if _, err = readState(dir); err != nil {
+			return err
+		}
+		if err = agent(home, p, true); err != nil {
+			return err
+		}
+		fmt.Printf("Enabled five-minute checks · %s below %s · keep %d days\n", p.mode(), sizeOf(p.Minimum), p.Days)
+	case "status":
+		if runtime.GOOS == "darwin" {
+			if launchctl("print", fmt.Sprintf("gui/%d/%s", os.Geteuid(), label)) == nil {
+				fmt.Println("Login agent enabled")
+			} else {
+				fmt.Println("Login agent inactive")
+			}
+		}
+		s, err := readState(dir)
+		if err != nil {
+			return err
+		}
+		if len(s.Recent) == 0 {
+			fmt.Println("No readings yet.")
+			return nil
+		}
+		last := s.Recent[len(s.Recent)-1]
+		fmt.Printf("Last check %s · %s free · target %s · %s · keep %d days\n", last.At.Format(time.RFC822), sizeOf(last.Free), sizeOf(s.Policy.Minimum), s.Policy.mode(), s.Policy.Days)
+		fmt.Printf("Last scan %s · %s eligible for automatic cleanup\n", s.LastScan.Format(time.RFC822), sizeOf(s.Eligible))
+		if len(s.Recent) > 1 {
+			first := s.Recent[0]
+			fmt.Printf("Free space over %s: %s → %s\n", last.At.Sub(first.At).Round(time.Second), sizeOf(first.Free), sizeOf(last.Free))
+		}
+		showSizes(os.Stdout, s.Sizes, s.Skipped)
+		for _, event := range s.Events {
+			fmt.Println(event)
+		}
+	case "check":
+		var send func(string) error
+		if notify {
+			send = desktop
+		}
+		return check(home, dir, p, now, free, send, os.Stdout)
+	}
+	return nil
+}
+
+func main() {
+	err := run(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Print(usage, "Categories on this system: ", categories(), "\n")
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cachetrim:", err)
+		os.Exit(1)
+	}
+}

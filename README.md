@@ -1,0 +1,131 @@
+# CacheTrim
+
+A small disk monitor for macOS. It warns you when free space drops quickly,
+shows which caches grew, and can automatically remove old downloads and
+build cache files when space runs low. It works locally without administrator
+privileges. The command-line scanner and periodic check also run on Linux.
+
+## Get started
+
+Build with Go 1.25 or newer. The resulting binary has no third-party
+dependencies. Keep it in a stable location while monitoring is enabled.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+go build -trimpath -o "$HOME/.local/bin/cachetrim" .
+"$HOME/.local/bin/cachetrim" scan
+```
+
+The examples below assume `~/.local/bin` is on your PATH.
+Run `./cachetrim` instead if you're using a binary in the current directory.
+
+### Monitor on macOS
+
+```sh
+cachetrim enable
+cachetrim status
+cachetrim disable
+```
+
+`enable` starts a per-user login agent immediately. Without `--auto`, it only
+reports. The agent runs while you are logged in and the Mac is awake.
+Notifications use macOS's AppleScript notification service. Check your
+notification settings if banners don't appear. Use `status` to see the last
+reading, recent changes, scan gaps, and cleanup results even without banners.
+
+### Opt in to automatic cleanup
+
+Preview the exact categories and age limit you want. Disable an existing
+agent before changing its settings.
+
+```sh
+cachetrim scan --auto go,pip,brew --days 30 --files
+cachetrim enable --auto go,pip,brew --days 30 --min-free 15
+```
+
+**Enabling automatic cleanup can permanently delete eligible files on the
+first check.** There is no Trash or undo. Future checks evaluate the current
+files, so the preview can change. Select only caches you can rebuild or
+download again. Package availability can change and offline builds may fail.
+
+## How it decides
+
+- Every five minutes, read available space on the home volume. Warn below
+  15 GiB by default or after a drop of at least 2 GiB within an hour.
+- Measure monitored folders roughly hourly, on a new low-space event, and
+  during rapid losses. Report the largest increase of at least 100 MiB in
+  history. Alert when a folder grows by at least 1 GiB between scans.
+- Repeat routine warnings at most once every six hours. A new low-space
+  event, a drop below 2 GiB free, large folder growth, or a cleanup can
+  trigger an earlier alert.
+- Only trim below the free-space target. Start with the oldest modification
+  times. Check space again during cleanup and stop once the target is
+  observed. Limit cleanup to one batch of up to 2 GiB per 24 hours. An
+  interrupted batch still counts. A single file can overshoot the target.
+- Leave files alone if they were accessed **or** modified within the
+  retention period (30 days by default, minimum 7). Filesystem access times
+  can be stale or disabled. A timestamp doesn't prove a file is unused.
+
+The watcher sees overall free space. It measures individual sizes under
+`~/.cache`, npm and Cargo download caches, and on macOS also
+`~/Library/Caches`, `~/Library/Logs`, Xcode DerivedData, and selected desktop app caches.
+Growth outside these folders can trigger a disk warning without a known
+cause. Sizes use allocated blocks. Shared blocks, snapshots, open files,
+and concurrent writes can change how much space actually returns.
+
+### What can be removed
+
+| Category | Eligible files in default locations |
+| --- | --- |
+| `go` | Hashed Go build cache entries |
+| `pip` | Hashed pip HTTP v2 records and bodies |
+| `npm` | SHA-512 objects in the npm content cache |
+| `cargo` | Downloaded .crate archives from the default crates.io sparse registry |
+| `brew` | Hashed Homebrew bottle archives on macOS |
+| `thumb` | Hashed desktop thumbnail PNGs on Linux |
+
+Everything else is report-only or outside the scan. There is no automatic
+removal of projects, installed dependencies, browser profiles, Trash,
+Downloads, or entire directories. CacheTrim checks file type, owner,
+device, link count, age, and file identity. It skips symlinks, executables,
+other devices, and unreadable entries. No Full Disk Access is required.
+It cannot guarantee safety against a hostile process switching files at
+the instant of deletion or a bind mount on the same device. Use it only
+with a trusted home directory and the standard cache layouts.
+
+## Local data and removal
+
+`scan` is read-only. `check` runs one monitoring cycle and writes to
+`~/.cachetrim/state.json` in a private directory. The state includes recent
+free-space samples, monitored folder names and totals, the latest policy,
+the batch timestamp, and up to 20 events. No telemetry or network calls.
+Treat paths and notifications as private when sharing diagnostics.
+
+`cachetrim disable` stops the macOS agent and removes
+`~/Library/LaunchAgents/local.cachetrim.monitor.plist`. Disable it before
+moving the executable. You can then remove the binary and the state file.
+Removing state resets the daily limit. If the state is corrupt, cleanup
+stops. Disable monitoring and inspect or back up the file before resetting it.
+
+## Linux
+
+Use a user timer or cron to run `check`. Desktop notifications and
+`enable` / `disable` are specific to macOS. For example, this crontab entry
+updates local history in report-only mode. Use `cachetrim status` to read it.
+
+```cron
+*/5 * * * * "$HOME/.local/bin/cachetrim" check >/dev/null
+```
+
+## Development
+
+```sh
+go vet ./...
+go test -race ./...
+```
+
+Tests use temporary home directories and simulated disk readings. New
+cleanup rules should be narrow, explain how the cache is regenerated, and
+include tests for both matching files and nearby files that must survive.
+
+MIT licensed. See [LICENSE](LICENSE).
