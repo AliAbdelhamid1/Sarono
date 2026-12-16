@@ -38,6 +38,51 @@ Notifications use macOS's AppleScript notification service. Check your
 notification settings if banners don't appear. Use `status` to see the last
 reading, recent changes, scan gaps, and cleanup results even without banners.
 
+### Review larger items
+
+Run `sarono scan --deep` to include a review in a cache preview. Use
+`sarono enable --deep` to add a daily review to the five-minute monitor.
+The monitor alerts when the review finds selectable items and the count or
+displayed size changes. `sarono status` shows the last summary. The monitor
+**never deletes review items**, even when you also enable automatic cache cleanup.
+
+```sh
+sarono review
+sarono review --projects Work --days 14
+sarono review --clean
+```
+
+Review uses a separate 30-day cutoff. Only `review --days` changes it
+(minimum 7). To use the same settings for removal, repeat any custom flags
+with `--clean`. Select one numbered item, check the warning and type
+`DELETE`. Press Return to cancel. Sarono repeats the checks before acting.
+**Manual cleanup is permanent and has no size limit.** Close relevant apps
+and back up anything you cannot reproduce. A failed cleanup may be partial.
+
+| Review area | What Sarono checks |
+| --- | --- |
+| Node dependencies | Stale `node_modules` in projects with a package manifest and lockfile |
+| Build output | Cargo and Tauri `target`, Next.js, Nuxt, Turborepo, SwiftPM and Xcode build intermediates |
+| Docker | Local engine estimates for images and build cache. Each action prunes a group of old dangling images or unused build cache. Tagged images, containers and volumes are preserved. |
+| Xcode simulators | Individual unavailable, shut down devices in the default location. Deletion includes the device’s app data. |
+| App versions and installers | Older versioned Claude and Cursor Agent executables, keeping the active and two newest versions. Also installer formats and disk images in Downloads and recognizable Homebrew downloads. |
+| AI worktrees | Broken Git pointers in Codex and Claude worktrees. Only recognizable stale Python virtual environments are offered for orphan cleanup. The checkout stays in place. |
+
+Sarono looks at projects directly under your home directory and up to
+three levels below common folders such as `Projects`, `Developer`, `src`
+and `code`. Add another home-relative directory with `--projects`. Recent
+source changes, missing rebuild markers, tracked output or an unreadable
+Git index block ordinary project cleanup. A dash marks a protected item.
+Review checks file metadata again before removal. It can unlink symlinks
+inside a selected tree without following their targets. A stale directory
+can still contain local edits, pinned tools or unique data.
+
+Git, Docker and Xcode checks use installed command-line tools. Docker totals
+cover all ages and can exceed what a prune frees. Docker applies the age
+filter at cleanup time. Dangling images can include local builds. Simulator
+checks use device metadata timestamps. Missing services can leave gaps in
+the report. Run `sarono review` to see detailed findings and diagnostics.
+
 ### Opt in to automatic cleanup
 
 Preview the exact categories and age limit you want. Disable an existing
@@ -85,7 +130,7 @@ Growth outside these folders can trigger a disk warning without a known
 cause. Sizes use allocated blocks. Shared blocks, snapshots, open files,
 and concurrent writes can change how much space actually returns.
 
-### What can be removed
+### Automatic cleanup categories
 
 | Category | Eligible files in default locations |
 | --- | --- |
@@ -111,7 +156,7 @@ entries with additional streams or sparse data. These checks run again
 before removal. They cannot reliably detect every running application.
 Cache indexes are left to the application to reconcile on its next launch.
 
-Everything else is report-only or outside the scan. There is no automatic
+There is no automatic
 removal of projects, installed dependencies, browser profiles, Trash,
 Downloads, or entire directories. Sarono checks file type, owner,
 device, link count, age, and file identity. It skips symlinks, executables,
@@ -125,7 +170,8 @@ with a trusted home directory and the standard cache layouts.
 `scan` is read-only. `check` runs one monitoring cycle and writes to
 `~/.sarono/state.json` in a private directory. The state includes recent
 free-space samples, monitored folder names and totals, the latest policy,
-the batch timestamp, and up to 20 events. No telemetry or network calls.
+the batch timestamp, the optional daily review summary, and up to 20 events.
+Sarono sends no telemetry. Docker checks use a local Unix socket.
 Treat paths and notifications as private when sharing diagnostics.
 
 `sarono disable` stops the macOS agent and removes

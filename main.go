@@ -15,6 +15,7 @@ import (
 const usage = `Sarono · Disk pressure monitor
 
   sarono scan      Preview cache sizes and eligible files (default)
+  sarono review    Inspect projects, AI tools, installers, Docker and simulators
   sarono enable    Enable five-minute checks at login on macOS
   sarono status    Show the latest readings and recent alerts
   sarono disable   Stop checks and remove the macOS login agent
@@ -25,10 +26,12 @@ Options for scan, enable and check
   --days N            Keep files used in the last N days (default 7, minimum 3)
   --auto LIST         Allow permanent cleanup only below the threshold
                       Comma-separated categories. Omit for alerts only.
+  --deep              Include manual review (once daily in monitoring mode)
   --files             Show eligible paths (scan only)
   --notify            Send macOS notifications (check only, implicit for enable)
 
-At most 2 GiB in one batch per 24 hours. No arbitrary paths or sudo.
+Automatic cleanup is limited to 2 GiB per 24 hours.
+Use sarono review --help for separate, interactive cleanup.
 `
 
 func categories() string {
@@ -47,6 +50,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 	fs := flag.NewFlagSet("sarono", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	if command == "scan" || command == "enable" || command == "check" {
+		fs.BoolVar(&p.Deep, "deep", false, "")
 		fs.Int64Var(&minimum, "min-free", 15, "")
 		fs.IntVar(&p.Days, "days", 7, "")
 		fs.StringVar(&auto, "auto", "", "")
@@ -90,7 +94,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 func preview(out io.Writer, r report, p policy, available int64, files bool) {
 	fmt.Fprintf(out, "Sarono  ·  %s free  ·  target %s  ·  %s\n", sizeOf(available), sizeOf(p.Minimum), p.mode())
 	if available < p.Minimum {
-		fmt.Fprintln(out, "Low disk space.")
+		fmt.Fprintln(out, "Low disk space. Run sarono review to inspect larger items.")
 	}
 	showSizes(out, r.Sizes, r.Skipped)
 	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
@@ -127,11 +131,16 @@ func run(args []string) error {
 	switch command {
 	case "help":
 		return flag.ErrHelp
-	case "scan", "status", "enable", "disable", "check":
+	case "scan", "review", "status", "enable", "disable", "check":
 	default:
 		return errors.New("unknown command, see sarono --help")
 	}
-	p, files, notify, err := options(command, args)
+	var p policy
+	var files, notify bool
+	var err error
+	if command != "review" {
+		p, files, notify, err = options(command, args)
+	}
 	if err != nil {
 		return err
 	}
@@ -163,12 +172,19 @@ func run(args []string) error {
 	now := time.Now()
 	free := func() (int64, error) { return diskFree(home) }
 	switch command {
+	case "review":
+		return review(home, args)
 	case "scan":
 		n, err := free()
 		if err != nil {
 			return err
 		}
 		preview(os.Stdout, scan(home, now.Add(-time.Duration(p.Days)*24*time.Hour)), p, n, files)
+		if p.Deep {
+			v := newInventory(home, now, reviewDays)
+			v.collect()
+			v.show(os.Stdout)
+		}
 		return nil
 	case "disable":
 		if err := agent(home, p, false); err != nil {
@@ -232,6 +248,9 @@ func run(args []string) error {
 			fmt.Printf("Free space over %s: %s → %s\n", last.At.Sub(first.At).Round(time.Second), sizeOf(first.Free), sizeOf(last.Free))
 		}
 		showSizes(os.Stdout, s.Sizes, s.Skipped)
+		if s.Policy.Deep && !s.LastReview.IsZero() {
+			fmt.Printf("Last manual cleanup preview %s · %s\n", s.LastReview.Format(time.RFC822), s.ReviewSummary)
+		}
 		for _, event := range s.Events {
 			fmt.Println(event)
 		}

@@ -22,6 +22,7 @@ type policy struct {
 	Minimum int64
 	Days    int
 	Auto    []string
+	Deep    bool
 }
 
 func (p policy) allows(category string) bool {
@@ -49,6 +50,8 @@ type state struct {
 	Eligible                      int64
 	WasLow                        bool
 	Events                        []string
+	LastReview                    time.Time
+	ReviewSummary                 string
 }
 
 func (s *state) record(now time.Time, message string) {
@@ -186,6 +189,10 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 }
 
 func check(home, dir *os.Root, p policy, now time.Time, free func() (int64, error), notify func(string) error, out io.Writer) error {
+	return checkWithReview(home, dir, p, now, free, notify, out, (*inventory).external)
+}
+
+func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (int64, error), notify func(string) error, out io.Writer, inspect func(*inventory)) error {
 	lock, err := dir.Open(".")
 	if err != nil {
 		return err
@@ -243,6 +250,19 @@ func check(home, dir *os.Root, p policy, now time.Time, free func() (int64, erro
 			s.Recent[len(s.Recent)-1].Free = available
 		}
 	}
+	reviewAlert := false
+	if p.Deep && now.Sub(s.LastReview) >= 24*time.Hour {
+		v := newInventory(home, now, reviewDays)
+		v.inspectTools = inspect
+		v.collect()
+		s.LastReview = now
+		previous := s.ReviewSummary
+		s.ReviewSummary, reviewAlert = v.summary()
+		reviewAlert = reviewAlert && s.ReviewSummary != previous
+		if !reviewAlert {
+			fmt.Fprintln(out, s.ReviewSummary)
+		}
+	}
 	s.WasLow = available < p.Minimum
 	message := sizeOf(available) + " free"
 	if available < 2*gib {
@@ -269,12 +289,15 @@ func check(home, dir *os.Root, p policy, now time.Time, free func() (int64, erro
 	if done.count+done.skipped > 0 {
 		message += fmt.Sprintf(" · files removed: %d (%s), skipped: %d", done.count, sizeOf(done.bytes), done.skipped)
 	}
+	if reviewAlert {
+		message += " · " + s.ReviewSummary
+	}
 	fmt.Fprintln(out, message)
-	alert := critical || low || rapid || grew >= gib
+	alert := reviewAlert || critical || low || rapid || grew >= gib
 	if deep && s.Skipped > 0 {
 		fmt.Fprintf(out, "Incomplete scan, %d entries skipped.\n", s.Skipped)
 	}
-	send := alert && (enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count+done.skipped > 0 || grew >= gib)
+	send := alert && (reviewAlert || enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count+done.skipped > 0 || grew >= gib)
 	if send || grew >= 100<<20 {
 		s.record(now, message)
 	}

@@ -27,7 +27,11 @@ func agentXML(executable string, p policy) []byte {
 <key>LowPriorityIO</key><true/>
 <key>ProgramArguments</key><array>
 `)
-	for _, arg := range []string{executable, "check", "--notify", "--min-free", strconv.FormatInt(p.Minimum/gib, 10), "--days", strconv.Itoa(p.Days), "--auto=" + strings.Join(p.Auto, ",")} {
+	args := []string{executable, "check", "--notify", "--min-free", strconv.FormatInt(p.Minimum/gib, 10), "--days", strconv.Itoa(p.Days), "--auto=" + strings.Join(p.Auto, ",")}
+	if p.Deep {
+		args = append(args, "--deep")
+	}
+	for _, arg := range args {
 		b.WriteString("<string>")
 		xml.EscapeText(&b, []byte(arg))
 		b.WriteString("</string>\n")
