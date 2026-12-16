@@ -211,7 +211,7 @@ func TestRules(t *testing.T) {
 }
 
 func TestOptionsAndLaunchAgent(t *testing.T) {
-	for _, flags := range [][]string{{"--days", "0"}, {"--days", "6"}, {"--min-free", "-1"}, {"--auto=all"}, {"--auto=go,"}, {"--auto=go,go"}, {"--auto=/tmp"}, {"--bogus"}} {
+	for _, flags := range [][]string{{"--days", "0"}, {"--days", "2"}, {"--min-free", "-1"}, {"--auto=all"}, {"--auto=go,"}, {"--auto=go,go"}, {"--auto=/tmp"}, {"--bogus"}} {
 		if _, _, _, err := options("check", flags); err == nil {
 			t.Fatal("accepted", flags)
 		}
@@ -219,7 +219,7 @@ func TestOptionsAndLaunchAgent(t *testing.T) {
 	p, _, _, err := options("enable", []string{"--auto=go,pip"})
 	must(t, err)
 	data := agentXML("/Users/test/A & B/sarono", p)
-	for _, part := range []string{"A &amp; B", "<integer>300</integer>", "--notify", "--auto=go,pip", "<string>30</string>"} {
+	for _, part := range []string{"A &amp; B", "<integer>300</integer>", "--notify", "--auto=go,pip", "<string>7</string>"} {
 		if !bytes.Contains(data, []byte(part)) {
 			t.Fatal(part)
 		}

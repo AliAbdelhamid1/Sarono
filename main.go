@@ -22,7 +22,7 @@ const usage = `Sarono · Disk pressure monitor
 
 Options for scan, enable and check
   --min-free GiB      Low-space threshold (default 15)
-  --days N            Keep files used in the last N days (default 30, minimum 7)
+  --days N            Keep files used in the last N days (default 7, minimum 3)
   --auto LIST         Allow permanent cleanup only below the threshold
                       Comma-separated categories. Omit for alerts only.
   --files             Show eligible paths (scan only)
@@ -48,7 +48,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 	fs.SetOutput(io.Discard)
 	if command == "scan" || command == "enable" || command == "check" {
 		fs.Int64Var(&minimum, "min-free", 15, "")
-		fs.IntVar(&p.Days, "days", 30, "")
+		fs.IntVar(&p.Days, "days", 7, "")
 		fs.StringVar(&auto, "auto", "", "")
 	}
 	if command == "scan" {
@@ -66,8 +66,8 @@ func options(command string, args []string) (policy, bool, bool, error) {
 	if command == "disable" || command == "status" {
 		return p, false, false, nil
 	}
-	if minimum < 1 || minimum > 1024 || p.Days < 7 || p.Days > 3650 {
-		return p, false, false, errors.New("use --min-free 1..1024 GiB and --days 7..3650")
+	if minimum < 1 || minimum > 1024 || p.Days < 3 || p.Days > 3650 {
+		return p, false, false, errors.New("use --min-free 1..1024 GiB and --days 3..3650")
 	}
 	p.Minimum = minimum * gib
 	if auto != "" {
@@ -94,7 +94,7 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 	}
 	showSizes(out, r.Sizes, r.Skipped)
 	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
-	var selected int64
+	var total, selected int64
 	for _, rule := range rules {
 		var count int
 		var size int64
@@ -108,14 +108,15 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 				fmt.Fprintf(out, "  %s  %q\n", sizeOf(allocated(c.info)), "~/"+c.name)
 			}
 		}
+		total += size
 		mode := "report only"
 		if p.allows(rule.name) {
 			selected += size
 			mode = "automatic"
 		}
-		fmt.Fprintf(out, "  %-6s %11s %7d files   %s\n", rule.name, sizeOf(size), count, mode)
+		fmt.Fprintf(out, "  %-8s %11s %7d files   %s\n", rule.name, sizeOf(size), count, mode)
 	}
-	fmt.Fprintf(out, "\n%s eligible in approved categories. Preview only.\n", sizeOf(selected))
+	fmt.Fprintf(out, "\n%s eligible in total · %s in approved categories. Preview only.\n", sizeOf(total), sizeOf(selected))
 }
 
 func run(args []string) error {

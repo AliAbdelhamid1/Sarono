@@ -36,14 +36,14 @@ func rulesFor(platform string) []rule {
 	} else {
 		rules = append(rules, rule{"thumb", regexp.MustCompile("^[.]cache/thumbnails/(normal|large|x-large|xx-large)/[0-9a-f]{32}[.]png$")})
 	}
-	return rules
+	return append(rules, appRules(platform)...)
 }
 
 var rules = rulesFor(runtime.GOOS)
 
 type candidate struct {
-	name, group, category string
-	info                  os.FileInfo
+	name, group, category, app string
+	info                       os.FileInfo
 }
 
 type report struct {
@@ -128,12 +128,8 @@ func scan(home *os.Root, cutoff time.Time) report {
 	roots := []string{".cache", ".npm/_cacache", ".cargo/registry/cache"}
 	if runtime.GOOS == "darwin" {
 		roots = append(roots, "Library/Caches", "Library/Logs", "Library/Developer/Xcode/DerivedData")
-		for _, app := range []string{"Code", "Slack", "Discord", "Claude", "Codex", "Cursor"} {
-			for _, cache := range []string{"Cache", "Code Cache"} {
-				roots = append(roots, "Library/Application Support/"+app+"/"+cache)
-			}
-		}
 	}
+	roots = append(roots, appRoots(runtime.GOOS)...)
 	for _, rel := range roots {
 		dir, err := openDir(home, rel)
 		if errors.Is(err, os.ErrNotExist) {
@@ -147,14 +143,14 @@ func scan(home *os.Root, cutoff time.Time) report {
 		if rel == ".cache" || rel == "Library/Caches" || rel == "Library/Logs" {
 			group = ""
 		}
-		r.walk(dir, rel, group, cutoff, 0)
+		r.walk(home, dir, rel, group, cutoff, 0)
 		dir.Close()
 	}
 	sort.Slice(r.Files, func(i, j int) bool { return r.Files[i].info.ModTime().Before(r.Files[j].info.ModTime()) })
 	return r
 }
 
-func (r *report) walk(dir *os.Root, rel, group string, cutoff time.Time, depth int) {
+func (r *report) walk(home, dir *os.Root, rel, group string, cutoff time.Time, depth int) {
 	if depth > 48 {
 		r.Skipped++
 		return
@@ -176,6 +172,7 @@ func (r *report) walk(dir *os.Root, rel, group string, cutoff time.Time, depth i
 		r.Skipped++
 		return
 	}
+	var checked, idle bool
 	for _, name := range names {
 		item, err := dir.Lstat(name)
 		if err != nil {
@@ -196,7 +193,7 @@ func (r *report) walk(dir *os.Root, rel, group string, cutoff time.Time, depth i
 				r.Skipped++
 				continue
 			}
-			r.walk(sub, relPath, key, cutoff, depth+1)
+			r.walk(home, sub, relPath, key, cutoff, depth+1)
 			sub.Close()
 		} else if item.Mode().IsRegular() && metadata(item).Nlink == 1 {
 			r.Sizes[key] += allocated(item)
@@ -204,10 +201,24 @@ func (r *report) walk(dir *os.Root, rel, group string, cutoff time.Time, depth i
 				continue
 			}
 			for _, rule := range rules {
-				if rule.match.MatchString(relPath) {
-					r.Files = append(r.Files, candidate{relPath, key, rule.name, item})
-					break
+				match := rule.match.FindStringSubmatch(relPath)
+				if match == nil {
+					continue
 				}
+				c := candidate{name: relPath, group: key, category: rule.name, info: item}
+				// Check the owning app once per directory, then again before each removal.
+				if i := rule.match.SubexpIndex("app"); i >= 0 {
+					c.app = match[i]
+					if !checked {
+						idle = appIdle(home, dir, c, cutoff)
+						checked = true
+					}
+					if !idle || !singlePart(dir, c) {
+						break
+					}
+				}
+				r.Files = append(r.Files, c)
+				break
 			}
 		}
 	}
@@ -219,6 +230,9 @@ func remove(home *os.Root, c candidate, cutoff time.Time) error {
 		return err
 	}
 	defer dir.Close()
+	if c.app != "" && (!appIdle(home, dir, c, cutoff) || !singlePart(dir, c)) {
+		return errors.New("app cache is no longer idle")
+	}
 	name := path.Base(c.name)
 	now, err := dir.Lstat(name)
 	if err != nil {

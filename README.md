@@ -1,8 +1,8 @@
 # Sarono
 
 Sarono watches disk space on your Mac, flags sudden drops, and shows which
-caches grew. When space runs low, it can clear old package downloads and
-build cache files from categories you approve. It runs locally without
+caches grew. When space runs low, it can clear old package downloads,
+build artifacts and selected app caches from categories you approve. It runs locally without
 administrator privileges. The scanner and periodic check also run on Linux.
 
 The name comes from the Greek **σαρώνω** (*sa-RO-no*), meaning both
@@ -44,14 +44,21 @@ Preview the exact categories and age limit you want. Disable an existing
 agent before changing its settings.
 
 ```sh
-sarono scan --auto go,pip,brew --days 30 --files
-sarono enable --auto go,pip,brew --days 30 --min-free 15
+sarono scan --auto go,pip,brew,vsix,code --days 7 --files
+sarono enable --auto go,pip,brew,vsix,code --days 7 --min-free 15
 ```
 
 **Enabling automatic cleanup can permanently delete eligible files on the
 first check.** There is no Trash or undo. Future checks evaluate the current
 files, so the preview can change. Select only caches you can rebuild or
 download again. Package availability can change and offline builds may fail.
+Clearing web caches can increase network use or make cached content unavailable
+offline. Close the relevant apps before testing cleanup.
+
+New commands use a seven-day retention period. Existing login agents keep
+their explicit settings until you disable and re-enable them. If you use an
+external timer and want to retain the previous default, add `--days 30`.
+Preview a shorter window with `sarono scan --days 3` before opting in.
 
 ## How it decides
 
@@ -68,12 +75,12 @@ download again. Package availability can change and offline builds may fail.
   observed. Limit cleanup to one batch of up to 2 GiB per 24 hours. An
   interrupted batch still counts. A single file can overshoot the target.
 - Leave files alone if they were accessed **or** modified within the
-  retention period (30 days by default, minimum 7). Filesystem access times
+  retention period (7 days by default, minimum 3). Filesystem access times
   can be stale or disabled. A timestamp doesn't prove a file is unused.
 
 The watcher sees overall free space. It measures individual sizes under
-`~/.cache`, npm and Cargo download caches, and on macOS also
-`~/Library/Caches`, `~/Library/Logs`, Xcode DerivedData, and selected desktop app caches.
+`~/.cache`, npm and Cargo download caches, and selected desktop app caches.
+On macOS it also measures `~/Library/Caches`, `~/Library/Logs` and Xcode DerivedData.
 Growth outside these folders can trigger a disk warning without a known
 cause. Sizes use allocated blocks. Shared blocks, snapshots, open files,
 and concurrent writes can change how much space actually returns.
@@ -88,6 +95,21 @@ and concurrent writes can change how much space actually returns.
 | `cargo` | Downloaded .crate archives from the default crates.io sparse registry |
 | `brew` | Hashed Homebrew bottle archives on macOS |
 | `thumb` | Hashed desktop thumbnail PNGs on Linux |
+| `vsix` | Versioned extension installer downloads in editor caches |
+| `code` | Compiled JavaScript and WebAssembly cache entries |
+| `web` | HTTP cache entries for supported desktop apps |
+| `browser` | HTTP cache entries for Chrome, Chromium, Brave and Edge in standard profiles |
+
+Editors include VS Code, VS Code Insiders, Cursor and Antigravity. The
+`web` and `code` categories also cover Slack, Discord, Claude, Codex and
+T3 Code. Installed extensions, offline application storage, cookies, history,
+passwords and service worker data are outside these rules.
+
+Sarono skips these four categories if it finds a profile lock or socket.
+For Chromium-based caches it also requires an old cache index and skips
+entries with additional streams or sparse data. These checks run again
+before removal. They cannot reliably detect every running application.
+Cache indexes are left to the application to reconcile on its next launch.
 
 Everything else is report-only or outside the scan. There is no automatic
 removal of projects, installed dependencies, browser profiles, Trash,
