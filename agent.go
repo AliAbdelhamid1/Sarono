@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-const label = "local.cachetrim.monitor"
+const label = "local.sarono.monitor"
 const plist = label + ".plist"
 
 func agentXML(executable string, p policy) []byte {
@@ -87,7 +87,7 @@ func agent(home *os.Root, p policy, enable bool) error {
 	}
 	f, err := dir.OpenFile(plist, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
-		return errors.New("already installed, run cachetrim disable before changing settings")
+		return errors.New("already installed, run sarono disable before changing settings")
 	}
 	if err != nil {
 		return err
@@ -108,7 +108,7 @@ func agent(home *os.Root, p policy, enable bool) error {
 
 func desktop(message string) error {
 	const script = `on run argv
-display notification (item 1 of argv) with title "CacheTrim"
+display notification (item 1 of argv) with title "Sarono"
 end run`
 	return exec.Command("/usr/bin/osascript", "-e", script, message).Run()
 }

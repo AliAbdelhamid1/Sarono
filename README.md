@@ -1,9 +1,12 @@
-# CacheTrim
+# Sarono
 
-A small disk monitor for macOS. It warns you when free space drops quickly,
-shows which caches grew, and can automatically remove old downloads and
-build cache files when space runs low. It works locally without administrator
-privileges. The command-line scanner and periodic check also run on Linux.
+Sarono watches disk space on your Mac, flags sudden drops, and shows which
+caches grew. When space runs low, it can clear old package downloads and
+build cache files from categories you approve. It runs locally without
+administrator privileges. The scanner and periodic check also run on Linux.
+
+The name comes from the Greek **σαρώνω** (*sa-RO-no*), meaning both
+“to scan” and “to sweep.”
 
 ## Get started
 
@@ -11,20 +14,22 @@ Build with Go 1.25 or newer. The resulting binary has no third-party
 dependencies. Keep it in a stable location while monitoring is enabled.
 
 ```sh
+git clone https://github.com/AliAbdelhamid1/Sarono.git
+cd Sarono
 mkdir -p "$HOME/.local/bin"
-go build -trimpath -o "$HOME/.local/bin/cachetrim" .
-"$HOME/.local/bin/cachetrim" scan
+go build -trimpath -o "$HOME/.local/bin/sarono" .
+"$HOME/.local/bin/sarono" scan
 ```
 
 The examples below assume `~/.local/bin` is on your PATH.
-Run `./cachetrim` instead if you're using a binary in the current directory.
+Run `./sarono` instead if you're using a binary in the current directory.
 
 ### Monitor on macOS
 
 ```sh
-cachetrim enable
-cachetrim status
-cachetrim disable
+sarono enable
+sarono status
+sarono disable
 ```
 
 `enable` starts a per-user login agent immediately. Without `--auto`, it only
@@ -39,8 +44,8 @@ Preview the exact categories and age limit you want. Disable an existing
 agent before changing its settings.
 
 ```sh
-cachetrim scan --auto go,pip,brew --days 30 --files
-cachetrim enable --auto go,pip,brew --days 30 --min-free 15
+sarono scan --auto go,pip,brew --days 30 --files
+sarono enable --auto go,pip,brew --days 30 --min-free 15
 ```
 
 **Enabling automatic cleanup can permanently delete eligible files on the
@@ -86,7 +91,7 @@ and concurrent writes can change how much space actually returns.
 
 Everything else is report-only or outside the scan. There is no automatic
 removal of projects, installed dependencies, browser profiles, Trash,
-Downloads, or entire directories. CacheTrim checks file type, owner,
+Downloads, or entire directories. Sarono checks file type, owner,
 device, link count, age, and file identity. It skips symlinks, executables,
 other devices, and unreadable entries. No Full Disk Access is required.
 It cannot guarantee safety against a hostile process switching files at
@@ -96,13 +101,13 @@ with a trusted home directory and the standard cache layouts.
 ## Local data and removal
 
 `scan` is read-only. `check` runs one monitoring cycle and writes to
-`~/.cachetrim/state.json` in a private directory. The state includes recent
+`~/.sarono/state.json` in a private directory. The state includes recent
 free-space samples, monitored folder names and totals, the latest policy,
 the batch timestamp, and up to 20 events. No telemetry or network calls.
 Treat paths and notifications as private when sharing diagnostics.
 
-`cachetrim disable` stops the macOS agent and removes
-`~/Library/LaunchAgents/local.cachetrim.monitor.plist`. Disable it before
+`sarono disable` stops the macOS agent and removes
+`~/Library/LaunchAgents/local.sarono.monitor.plist`. Disable it before
 moving the executable. You can then remove the binary and the state file.
 Removing state resets the daily limit. If the state is corrupt, cleanup
 stops. Disable monitoring and inspect or back up the file before resetting it.
@@ -111,10 +116,10 @@ stops. Disable monitoring and inspect or back up the file before resetting it.
 
 Use a user timer or cron to run `check`. Desktop notifications and
 `enable` / `disable` are specific to macOS. For example, this crontab entry
-updates local history in report-only mode. Use `cachetrim status` to read it.
+updates local history in report-only mode. Use `sarono status` to read it.
 
 ```cron
-*/5 * * * * "$HOME/.local/bin/cachetrim" check >/dev/null
+*/5 * * * * "$HOME/.local/bin/sarono" check >/dev/null
 ```
 
 ## Development

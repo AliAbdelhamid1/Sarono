@@ -12,13 +12,13 @@ import (
 	"time"
 )
 
-const usage = `CacheTrim · Disk pressure monitor
+const usage = `Sarono · Disk pressure monitor
 
-  cachetrim scan      Preview cache sizes and eligible files (default)
-  cachetrim enable    Enable five-minute checks at login on macOS
-  cachetrim status    Show the latest readings and recent alerts
-  cachetrim disable   Stop checks and remove the macOS login agent
-  cachetrim check     Take one scheduled reading, updating local history
+  sarono scan      Preview cache sizes and eligible files (default)
+  sarono enable    Enable five-minute checks at login on macOS
+  sarono status    Show the latest readings and recent alerts
+  sarono disable   Stop checks and remove the macOS login agent
+  sarono check     Take one scheduled reading, updating local history
 
 Options for scan, enable and check
   --min-free GiB      Low-space threshold (default 15)
@@ -44,7 +44,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 	var auto string
 	var minimum int64
 	var files, notify bool
-	fs := flag.NewFlagSet("cachetrim", flag.ContinueOnError)
+	fs := flag.NewFlagSet("sarono", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	if command == "scan" || command == "enable" || command == "check" {
 		fs.Int64Var(&minimum, "min-free", 15, "")
@@ -61,7 +61,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 		return p, false, false, err
 	}
 	if fs.NArg() != 0 {
-		return p, false, false, errors.New("unexpected argument, see cachetrim --help")
+		return p, false, false, errors.New("unexpected argument, see sarono --help")
 	}
 	if command == "disable" || command == "status" {
 		return p, false, false, nil
@@ -88,7 +88,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 }
 
 func preview(out io.Writer, r report, p policy, available int64, files bool) {
-	fmt.Fprintf(out, "CacheTrim  ·  %s free  ·  target %s  ·  %s\n", sizeOf(available), sizeOf(p.Minimum), p.mode())
+	fmt.Fprintf(out, "Sarono  ·  %s free  ·  target %s  ·  %s\n", sizeOf(available), sizeOf(p.Minimum), p.mode())
 	if available < p.Minimum {
 		fmt.Fprintln(out, "Low disk space.")
 	}
@@ -128,7 +128,7 @@ func run(args []string) error {
 		return flag.ErrHelp
 	case "scan", "status", "enable", "disable", "check":
 	default:
-		return errors.New("unknown command, see cachetrim --help")
+		return errors.New("unknown command, see sarono --help")
 	}
 	p, files, notify, err := options(command, args)
 	if err != nil {
@@ -176,7 +176,7 @@ func run(args []string) error {
 		fmt.Println("Monitor disabled. Local history retained.")
 		return nil
 	}
-	const folder = ".cachetrim"
+	const folder = ".sarono"
 	if command != "status" {
 		if err = home.Mkdir(folder, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
@@ -196,7 +196,7 @@ func run(args []string) error {
 		return err
 	}
 	if info.Mode().Perm()&0077 != 0 {
-		return errors.New("~/.cachetrim must be private (mode 0700)")
+		return errors.New("~/.sarono must be private (mode 0700)")
 	}
 	switch command {
 	case "enable":
@@ -251,7 +251,7 @@ func main() {
 		return
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "cachetrim:", err)
+		fmt.Fprintln(os.Stderr, "sarono:", err)
 		os.Exit(1)
 	}
 }

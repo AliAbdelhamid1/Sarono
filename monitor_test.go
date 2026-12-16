@@ -33,8 +33,8 @@ func fixture(t *testing.T) (*os.Root, *os.Root) {
 	home, err := os.OpenRoot(t.TempDir())
 	must(t, err)
 	t.Cleanup(func() { home.Close() })
-	must(t, home.Mkdir(".cachetrim", 0700))
-	state, err := home.OpenRoot(".cachetrim")
+	must(t, home.Mkdir(".sarono", 0700))
+	state, err := home.OpenRoot(".sarono")
 	must(t, err)
 	t.Cleanup(func() { state.Close() })
 	return home, state
@@ -218,7 +218,7 @@ func TestOptionsAndLaunchAgent(t *testing.T) {
 	}
 	p, _, _, err := options("enable", []string{"--auto=go,pip"})
 	must(t, err)
-	data := agentXML("/Users/test/A & B/cachetrim", p)
+	data := agentXML("/Users/test/A & B/sarono", p)
 	for _, part := range []string{"A &amp; B", "<integer>300</integer>", "--notify", "--auto=go,pip", "<string>30</string>"} {
 		if !bytes.Contains(data, []byte(part)) {
 			t.Fatal(part)
