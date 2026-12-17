@@ -32,6 +32,7 @@ type inventory struct {
 	notes        []string
 	tool         toolRunner
 	inspectTools func(*inventory)
+	background   bool
 }
 
 func (v *inventory) note(format string, args ...any) {

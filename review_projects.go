@@ -223,6 +223,10 @@ var bottle = regexp.MustCompile("^[0-9a-f]{64}--.+[.](dmg|pkg|zip)$")
 
 func (v *inventory) appFiles() {
 	for _, root := range []string{"Downloads", "Library/Caches/Homebrew/downloads"} {
+		// A macOS privacy prompt here can block the monitor lock indefinitely.
+		if v.background && runtime.GOOS == "darwin" && root == "Downloads" {
+			continue
+		}
 		if runtime.GOOS != "darwin" && root != "Downloads" {
 			continue
 		}

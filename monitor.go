@@ -52,6 +52,7 @@ type state struct {
 	Events                        []string
 	LastReview                    time.Time
 	ReviewSummary                 string
+	Large                         largeReport
 }
 
 func (s *state) record(now time.Time, message string) {
@@ -250,10 +251,15 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 			s.Recent[len(s.Recent)-1].Free = available
 		}
 	}
-	reviewAlert := false
+	reviewAlert, largeAlert := false, false
 	if p.Deep && now.Sub(s.LastReview) >= 24*time.Hour {
+		report := measureLarge(home, "", largeMinimum, largeLimit)
+		largeAlert = report.changed(s.Large)
+		s.Large = report
+		report.show(out, largeMinimum)
 		v := newInventory(home, now, reviewDays)
 		v.inspectTools = inspect
+		v.background = notify != nil
 		v.collect()
 		s.LastReview = now
 		previous := s.ReviewSummary
@@ -289,15 +295,18 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	if done.count+done.skipped > 0 {
 		message += fmt.Sprintf(" · files removed: %d (%s), skipped: %d", done.count, sizeOf(done.bytes), done.skipped)
 	}
+	if largeAlert {
+		message += fmt.Sprintf(" · new or growing large items · %d folders, %d files listed in sarono status", len(s.Large.Folders)+len(s.Large.Nested), len(s.Large.Files))
+	}
 	if reviewAlert {
 		message += " · " + s.ReviewSummary
 	}
 	fmt.Fprintln(out, message)
-	alert := reviewAlert || critical || low || rapid || grew >= gib
+	alert := largeAlert || reviewAlert || critical || low || rapid || grew >= gib
 	if deep && s.Skipped > 0 {
 		fmt.Fprintf(out, "Incomplete scan, %d entries skipped.\n", s.Skipped)
 	}
-	send := alert && (reviewAlert || enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count+done.skipped > 0 || grew >= gib)
+	send := alert && (largeAlert || reviewAlert || enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count+done.skipped > 0 || grew >= gib)
 	if send || grew >= 100<<20 {
 		s.record(now, message)
 	}

@@ -38,13 +38,44 @@ Notifications use macOS's AppleScript notification service. Check your
 notification settings if banners don't appear. Use `status` to see the last
 reading, recent changes, scan gaps, and cleanup results even without banners.
 
-### Review larger items
+### Find large files and folders
+
+```sh
+sarono large
+sarono large --min-mib 1024 --limit 10
+sarono large --path .cache
+sarono large --path Downloads
+```
+
+`large` ranks the 15 biggest folders, nested build or dependency directories,
+and individual files in separate lists. The default minimum is 512 MiB
+of allocated space regardless of age. Folder totals include the nested rows
+and files, so avoid adding the lists together. Large items are **read-only**.
+Their size alone never makes them eligible for removal.
+
+The default view groups items by top-level home folder and breaks out
+common storage locations such as app support, developer tools and caches.
+On macOS it skips Desktop, Documents, Downloads, media folders, Trash and
+most of Library to avoid privacy prompts. Pass a home-relative directory
+to `--path` for its immediate subfolder totals and a recursive file search.
+Use `--path .` to request a full home scan, which may trigger permission
+prompts. The scanner skips symlinks, other owners and other volumes.
+It counts hard-linked data once, under the first path encountered.
+
+`scan --deep` includes these lists. With `enable --deep`, the daily scan
+saves the top paths and sizes locally for `sarono status`. A new entry
+or growth of at least 512 MiB since the previous ranking triggers an
+alert with counts. Only the local report shows the large-item paths.
+
+### Review cleanup candidates
 
 Run `sarono scan --deep` to include a review in a cache preview. Use
 `sarono enable --deep` to add a daily review to the five-minute monitor.
 The monitor alerts when the review finds selectable items and the count or
 displayed size changes. `sarono status` shows the last summary. The monitor
 **never deletes review items**, even when you also enable automatic cache cleanup.
+The macOS login agent skips Downloads so a permission prompt there cannot
+stall monitoring. Run `sarono review` manually to include downloaded installers.
 
 ```sh
 sarono review
@@ -170,7 +201,8 @@ with a trusted home directory and the standard cache layouts.
 `scan` is read-only. `check` runs one monitoring cycle and writes to
 `~/.sarono/state.json` in a private directory. The state includes recent
 free-space samples, monitored folder names and totals, the latest policy,
-the batch timestamp, the optional daily review summary, and up to 20 events.
+the batch timestamp, the optional daily review summary and large-item rankings,
+and up to 20 events.
 Sarono sends no telemetry. Docker checks use a local Unix socket.
 Treat paths and notifications as private when sharing diagnostics.
 

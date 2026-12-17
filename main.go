@@ -15,6 +15,7 @@ import (
 const usage = `Sarono · Disk pressure monitor
 
   sarono scan      Preview cache sizes and eligible files (default)
+  sarono large     Rank large folders and files by space used (read-only)
   sarono review    Inspect projects, AI tools, installers, Docker and simulators
   sarono enable    Enable five-minute checks at login on macOS
   sarono status    Show the latest readings and recent alerts
@@ -94,7 +95,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 func preview(out io.Writer, r report, p policy, available int64, files bool) {
 	fmt.Fprintf(out, "Sarono  ·  %s free  ·  target %s  ·  %s\n", sizeOf(available), sizeOf(p.Minimum), p.mode())
 	if available < p.Minimum {
-		fmt.Fprintln(out, "Low disk space. Run sarono review to inspect larger items.")
+		fmt.Fprintln(out, "Low disk space. Run sarono large to find what uses the most space.")
 	}
 	showSizes(out, r.Sizes, r.Skipped)
 	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
@@ -131,14 +132,14 @@ func run(args []string) error {
 	switch command {
 	case "help":
 		return flag.ErrHelp
-	case "scan", "review", "status", "enable", "disable", "check":
+	case "scan", "large", "review", "status", "enable", "disable", "check":
 	default:
 		return errors.New("unknown command, see sarono --help")
 	}
 	var p policy
 	var files, notify bool
 	var err error
-	if command != "review" {
+	if command != "review" && command != "large" {
 		p, files, notify, err = options(command, args)
 	}
 	if err != nil {
@@ -172,6 +173,8 @@ func run(args []string) error {
 	now := time.Now()
 	free := func() (int64, error) { return diskFree(home) }
 	switch command {
+	case "large":
+		return large(home, args, os.Stdout)
 	case "review":
 		return review(home, args)
 	case "scan":
@@ -181,6 +184,7 @@ func run(args []string) error {
 		}
 		preview(os.Stdout, scan(home, now.Add(-time.Duration(p.Days)*24*time.Hour)), p, n, files)
 		if p.Deep {
+			measureLarge(home, "", largeMinimum, largeLimit).show(os.Stdout, largeMinimum)
 			v := newInventory(home, now, reviewDays)
 			v.collect()
 			v.show(os.Stdout)
@@ -250,6 +254,7 @@ func run(args []string) error {
 		showSizes(os.Stdout, s.Sizes, s.Skipped)
 		if s.Policy.Deep && !s.LastReview.IsZero() {
 			fmt.Printf("Last manual cleanup preview %s · %s\n", s.LastReview.Format(time.RFC822), s.ReviewSummary)
+			s.Large.show(os.Stdout, largeMinimum)
 		}
 		for _, event := range s.Events {
 			fmt.Println(event)
