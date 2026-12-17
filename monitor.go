@@ -208,7 +208,7 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 		done.bytes += size
 		headroom -= size
 		if _, err := fmt.Fprintf(log, "%s\t%d\t%q\n", c.category, size, "~/"+c.name); err != nil {
-			return done, fmt.Errorf("write cleanup report: %w", err)
+			return done, fmt.Errorf("could not log removed file %q (%d bytes): %w", c.name, size, err)
 		}
 	}
 	return done, nil
@@ -217,21 +217,37 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 // Keep file paths out of notifications and the frequently rewritten state.
 // Only replace the previous report if this batch actually deleted files.
 func trimAndReport(home, dir *os.Root, r report, p policy, now, cutoff time.Time, free func() (int64, error)) (result, error) {
-	tmp := fmt.Sprintf("cleanup-%d.tmp", os.Getpid())
+	tmp := fmt.Sprintf("cleanup-%d-%d.tmp", now.UnixNano(), os.Getpid())
 	log, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return result{}, err
 	}
-	defer dir.Remove(tmp)
 	if _, err = fmt.Fprintf(log, "Automatic cleanup at %s\nCategory\tAllocated bytes\tRemoved file\n", now.Format(time.RFC3339)); err != nil {
-		return result{}, errors.Join(err, log.Close())
+		return result{}, errors.Join(err, log.Close(), dir.Remove(tmp))
 	}
 	done, trimErr := trim(home, r, p, cutoff, free, batchLimit, log)
-	err = errors.Join(log.Sync(), log.Close())
-	if done.count > 0 && err == nil {
+	return done, finishReport(dir, tmp, log, done.count, trimErr)
+}
+
+type reportFile interface {
+	Sync() error
+	Close() error
+}
+
+// A failed write, sync or rename must not destroy either the previous
+// complete report or the recoverable rows from this attempt.
+func finishReport(dir *os.Root, tmp string, log reportFile, count int, trimErr error) error {
+	err := errors.Join(trimErr, log.Sync(), log.Close())
+	if count == 0 {
+		return errors.Join(err, dir.Remove(tmp))
+	}
+	if err == nil {
 		err = dir.Rename(tmp, cleanupLog)
 	}
-	return done, errors.Join(trimErr, err)
+	if err != nil {
+		return fmt.Errorf("incomplete cleanup report retained at ~/.sarono/%s: %w", tmp, err)
+	}
+	return nil
 }
 
 func check(home, dir *os.Root, p policy, now time.Time, free func() (int64, error), notify func(string) error, out io.Writer) error {
@@ -278,6 +294,7 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 		}
 		if low && s.Eligible > 0 && now.Sub(s.LastTrim) >= 24*time.Hour {
 			// Reserve today's batch before deleting anything, even if interrupted.
+			previousTrim := s.LastTrim
 			s.LastTrim = now
 			s.record(now, "Starting cleanup for "+strings.Join(p.Auto, ","))
 			if err = saveState(dir, s); err != nil {
@@ -285,13 +302,23 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 			}
 			done, err = trimAndReport(home, dir, r, p, now, cutoff, free)
 			s.Eligible -= done.bytes
+			if done.count == 0 {
+				// We know nothing was removed. An unexpected exit leaves the
+				// on-disk reservation intact until the next day.
+				s.LastTrim = previousTrim
+				s.record(now, "No files removed. Daily allowance unchanged.")
+			}
+			if err == nil {
+				available, err = free()
+			}
 			if err != nil {
 				s.record(now, fmt.Sprintf("Cleanup interrupted after %d files: %v", done.count, err))
-				return errors.Join(err, saveState(dir, s))
-			}
-			available, err = free()
-			if err != nil {
-				return err
+				saveErr := saveState(dir, s)
+				var notifyErr error
+				if notify != nil {
+					notifyErr = notify(fmt.Sprintf("Cleanup interrupted · %d files removed (%s) · see sarono status", done.count, sizeOf(done.bytes)))
+				}
+				return errors.Join(err, saveErr, notifyErr)
 			}
 			s.Recent[len(s.Recent)-1].Free = available
 		}
@@ -354,7 +381,7 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	if deep && s.Skipped > 0 {
 		fmt.Fprintf(out, "Incomplete scan, %d entries skipped.\n", s.Skipped)
 	}
-	send := alert && (largeAlert || reviewAlert || enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count+done.skipped > 0 || grew >= gib)
+	send := alert && (largeAlert || reviewAlert || enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count > 0 || grew >= gib)
 	if send || grew >= 100<<20 {
 		s.record(now, message)
 	}

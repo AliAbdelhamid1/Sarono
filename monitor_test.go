@@ -304,3 +304,80 @@ func TestCriticalAlertBypassesCooldown(t *testing.T) {
 		t.Fatal(alerts)
 	}
 }
+
+func TestEmptyBatchKeepsAllowance(t *testing.T) {
+	for _, reason := range []string{"space recovered", "recent access"} {
+		t.Run(reason, func(t *testing.T) {
+			h, d := fixture(t)
+			put(t, h, cargoFile)
+			p := policy{Minimum: 15 * gib, Days: 7, Auto: []string{"cargo"}}
+			calls := 0
+			free := func() (int64, error) {
+				calls++
+				if calls >= 2 && reason == "space recovered" {
+					return 20 * gib, nil
+				}
+				if calls == 2 {
+					must(t, h.Chtimes(cargoFile, now, old))
+				}
+				return gib, nil
+			}
+			must(t, check(h, d, p, now, free, nil, io.Discard))
+			s, err := readState(d)
+			must(t, err)
+			if !s.LastTrim.IsZero() {
+				t.Fatal("empty batch consumed allowance")
+			}
+			exists(t, h, cargoFile, true)
+			exists(t, d, cleanupLog, false)
+			must(t, h.Chtimes(cargoFile, old, old))
+			must(t, check(h, d, p, now.Add(time.Hour), func() (int64, error) { return gib, nil }, nil, io.Discard))
+			exists(t, h, cargoFile, false)
+		})
+	}
+}
+
+type failingSync struct{ *os.File }
+
+func (f failingSync) Sync() error { return errors.New("sync failed") }
+
+func TestInterruptedReport(t *testing.T) {
+	for _, reason := range []string{"write", "sync", "rename"} {
+		t.Run(reason, func(t *testing.T) {
+			_, d := fixture(t)
+			if reason == "rename" {
+				must(t, d.Mkdir(cleanupLog, 0700))
+			} else {
+				must(t, d.WriteFile(cleanupLog, []byte("previous"), 0600))
+			}
+			const tmp = "partial.tmp"
+			must(t, d.WriteFile(tmp, []byte("recoverable"), 0600))
+			f, err := d.OpenFile(tmp, os.O_RDWR, 0600)
+			must(t, err)
+			var log reportFile = f
+			var trimErr error
+			if reason == "sync" {
+				log = failingSync{f}
+			}
+			if reason == "write" {
+				trimErr = io.ErrShortWrite
+			}
+			err = finishReport(d, tmp, log, 1, trimErr)
+			if err == nil || !strings.Contains(err.Error(), tmp) {
+				t.Fatal(err)
+			}
+			data, err := d.ReadFile(tmp)
+			must(t, err)
+			if string(data) != "recoverable" {
+				t.Fatal(string(data))
+			}
+			if reason != "rename" {
+				data, err = d.ReadFile(cleanupLog)
+				must(t, err)
+				if string(data) != "previous" {
+					t.Fatal("overwrote last report")
+				}
+			}
+		})
+	}
+}
