@@ -153,12 +153,15 @@ func growth(previous, current map[string]int64) (string, int64) {
 	return name, delta
 }
 
+const cleanupLog = "last-cleanup.log"
+
 type result struct {
+	categories     []string
 	count, skipped int
 	bytes          int64
 }
 
-func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int64, error), budget int64) (result, error) {
+func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int64, error), budget int64, log io.Writer) (result, error) {
 	var done result
 	var headroom int64
 	guards := map[string]cargoLocks{}
@@ -194,12 +197,41 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 			done.skipped++
 			continue
 		}
-		r.Sizes[c.group] -= size
+		// Rust targets are excluded from the folder growth baseline.
+		if _, tracked := r.Sizes[c.group]; tracked {
+			r.Sizes[c.group] -= size
+		}
+		if !slices.Contains(done.categories, c.category) {
+			done.categories = append(done.categories, c.category)
+		}
 		done.count++
 		done.bytes += size
 		headroom -= size
+		if _, err := fmt.Fprintf(log, "%s\t%d\t%q\n", c.category, size, "~/"+c.name); err != nil {
+			return done, fmt.Errorf("write cleanup report: %w", err)
+		}
 	}
 	return done, nil
+}
+
+// Keep file paths out of notifications and the frequently rewritten state.
+// Only replace the previous report if this batch actually deleted files.
+func trimAndReport(home, dir *os.Root, r report, p policy, now, cutoff time.Time, free func() (int64, error)) (result, error) {
+	tmp := fmt.Sprintf("cleanup-%d.tmp", os.Getpid())
+	log, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return result{}, err
+	}
+	defer dir.Remove(tmp)
+	if _, err = fmt.Fprintf(log, "Automatic cleanup at %s\nCategory\tAllocated bytes\tRemoved file\n", now.Format(time.RFC3339)); err != nil {
+		return result{}, errors.Join(err, log.Close())
+	}
+	done, trimErr := trim(home, r, p, cutoff, free, batchLimit, log)
+	err = errors.Join(log.Sync(), log.Close())
+	if done.count > 0 && err == nil {
+		err = dir.Rename(tmp, cleanupLog)
+	}
+	return done, errors.Join(trimErr, err)
 }
 
 func check(home, dir *os.Root, p policy, now time.Time, free func() (int64, error), notify func(string) error, out io.Writer) error {
@@ -251,7 +283,7 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 			if err = saveState(dir, s); err != nil {
 				return err
 			}
-			done, err = trim(home, r, p, cutoff, free, batchLimit)
+			done, err = trimAndReport(home, dir, r, p, now, cutoff, free)
 			s.Eligible -= done.bytes
 			if err != nil {
 				s.record(now, fmt.Sprintf("Cleanup interrupted after %d files: %v", done.count, err))
@@ -305,8 +337,11 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	if grew >= 100<<20 {
 		message += fmt.Sprintf(" · %q grew %s", name, sizeOf(grew))
 	}
-	if done.count+done.skipped > 0 {
-		message += fmt.Sprintf(" · files removed: %d (%s), skipped: %d", done.count, sizeOf(done.bytes), done.skipped)
+	if done.count > 0 {
+		message = fmt.Sprintf("%s files removed: %d (%s) · %s", strings.Join(done.categories, ", "), done.count, sizeOf(done.bytes), message)
+	}
+	if done.skipped > 0 {
+		message += fmt.Sprintf(" · skipped: %d", done.skipped)
 	}
 	if largeAlert {
 		message += fmt.Sprintf(" · new or growing large items · %d folders, %d files listed in sarono status", len(s.Large.Folders)+len(s.Large.Nested), len(s.Large.Files))

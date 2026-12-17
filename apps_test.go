@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path"
 	"runtime"
@@ -45,7 +46,7 @@ func TestAppSelection(t *testing.T) {
 	if len(r.Files) != 4 {
 		t.Fatalf("%+v", r.Files)
 	}
-	done, err := trim(h, r, policy{Minimum: gib, Auto: []string{"vsix", "code"}}, cutoff, func() (int64, error) { return 0, nil }, batchLimit)
+	done, err := trim(h, r, policy{Minimum: gib, Auto: []string{"vsix", "code"}}, cutoff, func() (int64, error) { return 0, nil }, batchLimit, io.Discard)
 	must(t, err)
 	if done.count != 3 || done.skipped != 0 {
 		t.Fatal(done)

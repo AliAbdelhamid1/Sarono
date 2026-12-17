@@ -233,12 +233,20 @@ with a trusted home directory and the standard cache layouts.
 free-space samples, monitored folder names and totals, the latest policy,
 the batch timestamp, the optional daily review summary and large-item rankings,
 and up to 20 events.
+
+After an automatic cleanup, the notification and `sarono status` show the
+categories, file count and total allocated size. For the time and exact
+paths of the latest batch that removed files, run
+`cat ~/.sarono/last-cleanup.log`. This private report lists the allocated
+bytes of each deleted file. Checks that remove nothing leave it intact.
+The next batch that removes files replaces it.
+
 Sarono sends no telemetry. Docker checks use a local Unix socket.
 Treat paths and notifications as private when sharing diagnostics.
 
 `sarono disable` stops the macOS agent and removes
 `~/Library/LaunchAgents/local.sarono.monitor.plist`. Disable it before
-moving the executable. You can then remove the binary and the state file.
+moving the executable. You can then remove the binary, state file and cleanup report.
 Removing state resets the daily limit. If the state is corrupt, cleanup
 stops. Disable monitoring and inspect or back up the file before resetting it.
 

@@ -143,7 +143,7 @@ func TestStopWhenSpaceReturns(t *testing.T) {
 	cutoff := now.Add(-30 * 24 * time.Hour)
 	r := scan(h, cutoff)
 	readings := []int64{p.Minimum - 1, p.Minimum}
-	result, err := trim(h, r, p, cutoff, func() (int64, error) { v := readings[0]; readings = readings[1:]; return v, nil }, batchLimit)
+	result, err := trim(h, r, p, cutoff, func() (int64, error) { v := readings[0]; readings = readings[1:]; return v, nil }, batchLimit, io.Discard)
 	must(t, err)
 	if result.count != 1 || len(scan(h, cutoff).Files) != 1 {
 		t.Fatal(result)
@@ -245,14 +245,14 @@ func TestBatchBoundAndStalePlan(t *testing.T) {
 	}
 	budget := allocated(r.Files[0].info)
 	free := func() (int64, error) { return gib, nil }
-	done, err := trim(h, r, p, cutoff, free, budget)
+	done, err := trim(h, r, p, cutoff, free, budget, io.Discard)
 	must(t, err)
 	if done.bytes > budget || done.count != 1 {
 		t.Fatal(done)
 	}
 	r = scan(h, cutoff)
 	must(t, h.Chtimes(r.Files[0].name, now, old))
-	done, err = trim(h, r, p, cutoff, free, batchLimit)
+	done, err = trim(h, r, p, cutoff, free, batchLimit, io.Discard)
 	must(t, err)
 	if done.count != 0 || done.skipped != 1 {
 		t.Fatal("deleted after recent use", done)

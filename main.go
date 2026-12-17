@@ -246,6 +246,9 @@ func run(args []string) error {
 		last := s.Recent[len(s.Recent)-1]
 		fmt.Printf("Last check %s · %s free · target %s · %s · keep %d days\n", last.At.Format(time.RFC822), sizeOf(last.Free), sizeOf(s.Policy.Minimum), s.Policy.mode(), s.Policy.Days)
 		fmt.Printf("Last scan %s · %s eligible for automatic cleanup\n", s.LastScan.Format(time.RFC822), sizeOf(s.Eligible))
+		if regular(dir, cleanupLog) {
+			fmt.Printf("Last automatic cleanup report · ~/.sarono/%s\n", cleanupLog)
+		}
 		if len(s.Recent) > 1 {
 			first := s.Recent[0]
 			fmt.Printf("Free space over %s: %s → %s\n", last.At.Sub(first.At).Round(time.Second), sizeOf(first.Free), sizeOf(last.Free))

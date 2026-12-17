@@ -78,7 +78,7 @@ func TestRustOptInAndBudget(t *testing.T) {
 	must(t, check(h, d, p, now, high, nil, io.Discard))
 	exists(t, h, rustLib, true)
 	exists(t, h, rustBin, true)
-	done, err := trim(h, r, p, cutoff, low, allocated(r.Files[0].info))
+	done, err := trim(h, r, p, cutoff, low, allocated(r.Files[0].info), io.Discard)
 	must(t, err)
 	if done.count != 1 {
 		t.Fatal(done)
@@ -103,7 +103,7 @@ func TestRustRevalidation(t *testing.T) {
 	}
 	verifyBlocked := func() {
 		t.Helper()
-		done, err := trim(h, r, p, cutoff, func() (int64, error) { return gib, nil }, batchLimit)
+		done, err := trim(h, r, p, cutoff, func() (int64, error) { return gib, nil }, batchLimit, io.Discard)
 		must(t, err)
 		if done.count != 0 || done.skipped != 2 {
 			t.Fatal(done)
@@ -158,4 +158,48 @@ func TestRustRejectsUntrustedOutput(t *testing.T) {
 	if r := scanPolicy(h, cutoff, p); r.Skipped == 0 || len(r.Files) != 0 {
 		t.Fatal("missing prerequisite not reported")
 	}
+}
+
+func TestRustCleanupReport(t *testing.T) {
+	h, d := rustFixture(t)
+	p := policy{Minimum: 15 * gib, Days: 7, Auto: []string{"rust"}}
+	var alert string
+	notify := func(s string) error { alert = s; return nil }
+	low := func() (int64, error) { return gib, nil }
+	must(t, check(h, d, p, now, low, notify, io.Discard))
+	if !strings.Contains(alert, "rust files removed: 2") || strings.Contains(alert, rustRepo) {
+		t.Fatal(alert)
+	}
+	info, err := d.Lstat(cleanupLog)
+	must(t, err)
+	if info.Mode().Perm() != 0600 {
+		t.Fatal("report is not private")
+	}
+	data, err := d.ReadFile(cleanupLog)
+	must(t, err)
+	log := string(data)
+	if !strings.Contains(log, now.Format(time.RFC3339)) || strings.Count(log, "\nrust\t") != 2 ||
+		!strings.Contains(log, rustLib) || !strings.Contains(log, rustBin) || strings.Contains(log, "release/keep") {
+		t.Fatal(log)
+	}
+	s, err := readState(d)
+	must(t, err)
+	if _, ok := s.Sizes[strings.TrimSuffix(rustDir, "/")]; ok {
+		t.Fatal("cleanup added a negative folder size")
+	}
+	// A worktree that becomes busy after the scan must leave the report intact.
+	put(t, h, rustLib)
+	r := scanPolicy(h, now.Add(-7*24*time.Hour), p)
+	if len(r.Files) != 1 {
+		t.Fatal(r.Files)
+	}
+	t.Setenv("BUSY", "fail")
+	done, err := trimAndReport(h, d, r, p, now.Add(25*time.Hour), now.Add(-6*24*time.Hour), low)
+	must(t, err)
+	after, err := d.ReadFile(cleanupLog)
+	must(t, err)
+	if done.skipped != 1 || !bytes.Equal(data, after) {
+		t.Fatal("skipped files changed the previous report")
+	}
+	exists(t, h, rustLib, true)
 }
