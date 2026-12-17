@@ -161,6 +161,7 @@ type result struct {
 func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int64, error), budget int64) (result, error) {
 	var done result
 	var headroom int64
+	guards := map[string]cargoLocks{}
 	for _, c := range r.Files {
 		size := allocated(c.info)
 		if !p.allows(c.category) || size > budget-done.bytes {
@@ -176,6 +177,18 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 				break
 			}
 			headroom = min(64<<20, p.Minimum-available)
+		}
+		if c.category == "rust" {
+			locks, checked := guards[c.group]
+			if !checked {
+				locks = r.rust[c.group].guard(home, cutoff)
+				guards[c.group] = locks
+				defer locks.close()
+			}
+			if len(locks) == 0 {
+				done.skipped++
+				continue
+			}
 		}
 		if err := remove(home, c, cutoff); err != nil {
 			done.skipped++
@@ -222,7 +235,7 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	var name string
 	if deep {
 		cutoff := now.Add(-time.Duration(p.Days) * 24 * time.Hour)
-		r := scan(home, cutoff)
+		r := scanPolicy(home, cutoff, p)
 		name, grew = growth(s.Sizes, r.Sizes)
 		s.LastScan, s.Sizes, s.Skipped = now, r.Sizes, r.Skipped
 		s.Eligible = 0

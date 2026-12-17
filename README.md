@@ -72,8 +72,9 @@ alert with counts. Only the local report shows the large-item paths.
 Run `sarono scan --deep` to include a review in a cache preview. Use
 `sarono enable --deep` to add a daily review to the five-minute monitor.
 The monitor alerts when the review finds selectable items and the count or
-displayed size changes. `sarono status` shows the last summary. The monitor
-**never deletes review items**, even when you also enable automatic cache cleanup.
+displayed size changes. `sarono status` shows the last summary. A review finding
+**never authorizes deletion**. Automatic cleanup applies separate rules to
+individual cache files in the categories you enable.
 The macOS login agent skips Downloads so a permission prompt there cannot
 stall monitoring. Run `sarono review` manually to include downloaded installers.
 
@@ -136,6 +137,34 @@ their explicit settings until you disable and re-enable them. If you use an
 external timer and want to retain the previous default, add `--days 30`.
 Preview a shorter window with `sarono scan --days 3` before opting in.
 
+### Rust build caches in idle worktrees
+
+Preview the `rust` category before enabling it. For a Mac with an existing
+monitor, disable it before running the new enable command.
+
+```sh
+sarono scan --auto rust --days 7 --files
+sarono enable --deep --auto rust --days 7 --min-free 15
+```
+
+Sarono checks Git worktrees under `~/.t3/worktrees`, `~/.codex/worktrees`
+and `~/.claude/worktrees`, including nested Cargo workspaces. Both
+`Cargo.toml` and `Cargo.lock` must be tracked. The local `target` directory
+must be ignored, contain no tracked files and have Cargo cache markers.
+
+Recent source changes, recent target file activity, an open file or working
+directory in the checkout, or a busy Cargo lock block cleanup. Sarono needs
+Git and `lsof` and skips cleanup if these checks fail. It repeats the checks
+and holds the existing Cargo locks during deletion. These checks depend
+on filesystem timestamps and the processes visible to the current user.
+
+Only recognized compiler intermediates under `debug` and `release` are
+eligible. Sarono preserves final executables, hard links, source, lockfiles,
+custom profiles and unknown files. It never runs project build scripts or
+removes a whole target automatically. Rebuilding may take longer. Large
+caches can take several days to trim under the shared daily limit, and
+cleanup stops when free space recovers.
+
 ## How it decides
 
 - Every five minutes, read available space on the home volume. Warn below
@@ -168,6 +197,7 @@ and concurrent writes can change how much space actually returns.
 | `go` | Hashed Go build cache entries |
 | `pip` | Hashed pip HTTP v2 records and bodies |
 | `npm` | SHA-512 objects in the npm content cache |
+| `rust` | Hashed compiler libraries, metadata, object files and incremental caches in idle worktrees |
 | `cargo` | Downloaded .crate archives from the default crates.io sparse registry |
 | `brew` | Hashed Homebrew bottle archives on macOS |
 | `thumb` | Hashed desktop thumbnail PNGs on Linux |

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,6 +28,7 @@ Options for scan, enable and check
   --days N            Keep files used in the last N days (default 7, minimum 3)
   --auto LIST         Allow permanent cleanup only below the threshold
                       Comma-separated categories. Omit for alerts only.
+                      Include rust to scan idle worktree compiler caches.
   --deep              Include manual review (once daily in monitoring mode)
   --files             Show eligible paths (scan only)
   --notify            Send macOS notifications (check only, implicit for enable)
@@ -35,12 +37,12 @@ Automatic cleanup is limited to 2 GiB per 24 hours.
 Use sarono review --help for separate, interactive cleanup.
 `
 
-func categories() string {
-	var names []string
+func categories() []string {
+	names := []string{"rust"}
 	for _, r := range rules {
 		names = append(names, r.name)
 	}
-	return strings.Join(names, ",")
+	return names
 }
 
 func options(command string, args []string) (policy, bool, bool, error) {
@@ -77,14 +79,8 @@ func options(command string, args []string) (policy, bool, bool, error) {
 	p.Minimum = minimum * gib
 	if auto != "" {
 		for _, name := range strings.Split(auto, ",") {
-			valid := false
-			for _, r := range rules {
-				if r.name == name {
-					valid = true
-				}
-			}
-			if !valid || p.allows(name) {
-				return p, false, false, fmt.Errorf("invalid or repeated category %q, choose from %s", name, categories())
+			if !slices.Contains(categories(), name) || p.allows(name) {
+				return p, false, false, fmt.Errorf("invalid or repeated category %q, choose from %s", name, strings.Join(categories(), ","))
 			}
 			p.Auto = append(p.Auto, name)
 		}
@@ -100,11 +96,14 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 	showSizes(out, r.Sizes, r.Skipped)
 	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
 	var total, selected int64
-	for _, rule := range rules {
+	for _, category := range categories() {
+		if category == "rust" && !p.allows(category) {
+			continue
+		}
 		var count int
 		var size int64
 		for _, c := range r.Files {
-			if c.category != rule.name {
+			if c.category != category {
 				continue
 			}
 			count++
@@ -115,11 +114,11 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 		}
 		total += size
 		mode := "report only"
-		if p.allows(rule.name) {
+		if p.allows(category) {
 			selected += size
 			mode = "automatic"
 		}
-		fmt.Fprintf(out, "  %-8s %11s %7d files   %s\n", rule.name, sizeOf(size), count, mode)
+		fmt.Fprintf(out, "  %-8s %11s %7d files   %s\n", category, sizeOf(size), count, mode)
 	}
 	fmt.Fprintf(out, "\n%s eligible in total · %s in approved categories. Preview only.\n", sizeOf(total), sizeOf(selected))
 }
@@ -182,7 +181,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		preview(os.Stdout, scan(home, now.Add(-time.Duration(p.Days)*24*time.Hour)), p, n, files)
+		preview(os.Stdout, scanPolicy(home, now.Add(-time.Duration(p.Days)*24*time.Hour), p), p, n, files)
 		if p.Deep {
 			measureLarge(home, "", largeMinimum, largeLimit).show(os.Stdout, largeMinimum)
 			v := newInventory(home, now, reviewDays)
@@ -272,7 +271,7 @@ func run(args []string) error {
 func main() {
 	err := run(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Print(usage, "Categories on this system: ", categories(), "\n")
+		fmt.Print(usage, "Categories on this system: ", strings.Join(categories(), ","), "\n")
 		return
 	}
 	if err != nil {
