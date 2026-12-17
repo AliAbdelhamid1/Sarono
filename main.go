@@ -16,6 +16,7 @@ import (
 const usage = `Sarono · Disk pressure monitor
 
   sarono scan      Preview cache sizes and eligible files (default)
+  sarono temp      Find temporary build files and executables (read-only)
   sarono rust      Explain Rust cache sizes and protection reasons (read-only)
   sarono large     Rank large folders and files by space used (read-only)
   sarono review    Inspect projects, AI tools, installers, Docker and simulators
@@ -31,8 +32,8 @@ Options for scan, enable and check
   --auto LIST         Allow permanent cleanup only below the threshold
                       Comma-separated categories. Omit for alerts only.
                       Include rust to scan idle worktree compiler caches.
-  --deep              Include manual review (once daily in monitoring mode)
-  --files             Show eligible paths (scan and rust)
+  --deep              Check temporary builds and include daily manual review
+  --files             Show matching paths (scan, rust and temp)
   --notify            Send macOS notifications (check only, implicit for enable)
 
 Automatic cleanup is limited to 2 GiB per 24 hours.
@@ -62,7 +63,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 	if command == "scan" || command == "enable" || command == "check" || command == "rust" {
 		fs.IntVar(&p.Days, "days", 7, "")
 	}
-	if command == "scan" || command == "rust" {
+	if command == "scan" || command == "rust" || command == "temp" {
 		fs.BoolVar(&files, "files", false, "")
 	}
 	if command == "check" {
@@ -73,6 +74,9 @@ func options(command string, args []string) (policy, bool, bool, error) {
 	}
 	if fs.NArg() != 0 {
 		return p, false, false, errors.New("unexpected argument, see sarono --help")
+	}
+	if command == "temp" {
+		return p, files, false, nil
 	}
 	if command == "disable" || command == "status" {
 		return p, false, false, nil
@@ -138,7 +142,7 @@ func run(args []string) error {
 	switch command {
 	case "help":
 		return flag.ErrHelp
-	case "scan", "rust", "large", "review", "status", "enable", "disable", "check":
+	case "scan", "rust", "temp", "large", "review", "status", "enable", "disable", "check":
 	default:
 		return errors.New("unknown command, see sarono --help")
 	}
@@ -179,6 +183,15 @@ func run(args []string) error {
 	now := time.Now()
 	free := func() (int64, error) { return diskFree(home) }
 	switch command {
+	case "temp":
+		var r report
+		if files {
+			r.temp.files = os.Stdout
+		}
+		r.scanRoots(home, cacheRoots(), time.Time{})
+		r.temp.skipped += r.Skipped
+		r.temp.measure(tempRoot()).show(os.Stdout)
+		return nil
 	case "rust":
 		var r report
 		r.scanRust(home, now.Add(-time.Duration(p.Days)*24*time.Hour))
@@ -199,8 +212,10 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		preview(os.Stdout, scanPolicy(home, now.Add(-time.Duration(p.Days)*24*time.Hour), p), p, n, files)
+		r := scanPolicy(home, now.Add(-time.Duration(p.Days)*24*time.Hour), p)
+		preview(os.Stdout, r, p, n, files)
 		if p.Deep {
+			r.temp.measure(tempRoot()).show(os.Stdout)
 			measureLarge(home, "", largeMinimum, largeLimit).show(os.Stdout, largeMinimum)
 			v := newInventory(home, now, reviewDays)
 			v.collect()
@@ -279,6 +294,12 @@ func run(args []string) error {
 				s.Rust.show(os.Stdout, s.Policy.Days)
 			}
 			fmt.Println("Run sarono rust for a fresh, read-only scan.")
+		}
+		if s.Policy.Deep && s.Temp != nil {
+			s.Temp.show(os.Stdout)
+			if s.OtherCaches > 0 {
+				fmt.Printf("Other caches matching age and safety checks · %s · run sarono scan --days %d for details\n", sizeOf(s.OtherCaches), s.Policy.Days)
+			}
 		}
 		if regular(dir, cleanupLog) {
 			fmt.Printf("Last automatic cleanup report · ~/.sarono/%s\n", cleanupLog)

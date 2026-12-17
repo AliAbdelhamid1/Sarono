@@ -202,7 +202,7 @@ func TestDailyReview(t *testing.T) {
 	}
 	scans := 0
 	for _, delta := range []time.Duration{0, 5 * time.Minute, 23 * time.Hour, 24 * time.Hour} {
-		must(t, checkWithReview(h, d, p, now.Add(delta), func() (int64, error) { return gib, nil }, nil, io.Discard, func(*inventory) { scans++ }))
+		must(t, checkWithReview(h, d, p, now.Add(delta), func() (int64, error) { return gib, nil }, nil, io.Discard, func(*inventory) { scans++ }, ""))
 		exists(t, h, "Downloads/old.dmg", true)
 	}
 	s, err := readState(d)

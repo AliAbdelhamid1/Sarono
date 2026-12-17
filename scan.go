@@ -47,6 +47,7 @@ type candidate struct {
 }
 
 type report struct {
+	temp    tempScan
 	Rust    rustSummary
 	rust    map[string]rustTarget
 	Sizes   map[string]int64
@@ -125,13 +126,27 @@ func openDir(home *os.Root, rel string) (*os.Root, error) {
 	return parent, nil
 }
 
-func scan(home *os.Root, cutoff time.Time) report {
-	r := report{Sizes: make(map[string]int64)}
-	roots := []string{".cache", ".npm/_cacache", ".cargo/registry/cache"}
+func cacheRoots() []string {
 	if runtime.GOOS == "darwin" {
-		roots = append(roots, "Library/Caches", "Library/Logs", "Library/Developer/Xcode/DerivedData")
+		return []string{".cache", "Library/Caches"}
+	}
+	return []string{".cache"}
+}
+
+func scan(home *os.Root, cutoff time.Time) report {
+	roots := append(cacheRoots(), ".npm/_cacache", ".cargo/registry/cache")
+	if runtime.GOOS == "darwin" {
+		roots = append(roots, "Library/Logs", "Library/Developer/Xcode/DerivedData")
 	}
 	roots = append(roots, appRoots(runtime.GOOS)...)
+	var r report
+	r.scanRoots(home, roots, cutoff)
+	sort.Slice(r.Files, func(i, j int) bool { return r.Files[i].info.ModTime().Before(r.Files[j].info.ModTime()) })
+	return r
+}
+
+func (r *report) scanRoots(home *os.Root, roots []string, cutoff time.Time) {
+	r.Sizes = make(map[string]int64)
 	for _, rel := range roots {
 		dir, err := openDir(home, rel)
 		if errors.Is(err, os.ErrNotExist) {
@@ -148,8 +163,6 @@ func scan(home *os.Root, cutoff time.Time) report {
 		r.walk(home, dir, rel, group, cutoff, 0)
 		dir.Close()
 	}
-	sort.Slice(r.Files, func(i, j int) bool { return r.Files[i].info.ModTime().Before(r.Files[j].info.ModTime()) })
-	return r
 }
 
 func (r *report) walk(home, dir *os.Root, rel, group string, cutoff time.Time, depth int) {
@@ -199,6 +212,9 @@ func (r *report) walk(home, dir *os.Root, rel, group string, cutoff time.Time, d
 			sub.Close()
 		} else if item.Mode().IsRegular() && metadata(item).Nlink == 1 {
 			r.Sizes[key] += allocated(item)
+			if strings.HasPrefix(relPath, "Library/Caches/") || strings.HasPrefix(relPath, ".cache/") {
+				r.temp.next("~/"+relPath, allocated(item))
+			}
 			if allocated(item) > batchLimit || !eligible(item, cutoff) {
 				continue
 			}

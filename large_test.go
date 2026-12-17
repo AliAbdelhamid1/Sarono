@@ -80,7 +80,7 @@ func TestLargeAlertsAndState(t *testing.T) {
 	notify := func(message string) error { alerts = append(alerts, message); return nil }
 	// Seed a previous day's ranking to verify state round trips and expiry.
 	tick := func(at time.Time) {
-		must(t, checkWithReview(h, d, p, at, func() (int64, error) { return 10 * gib, nil }, notify, io.Discard, nil))
+		must(t, checkWithReview(h, d, p, at, func() (int64, error) { return 10 * gib, nil }, notify, io.Discard, nil, ""))
 	}
 	tick(now)
 	s, err := readState(d)

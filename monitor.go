@@ -54,6 +54,8 @@ type state struct {
 	ReviewSummary                 string
 	Large                         largeReport
 	Rust                          *rustSummary
+	Temp                          *tempReport
+	OtherCaches                   int64
 }
 
 func (s *state) record(now time.Time, message string) {
@@ -279,10 +281,10 @@ func finishReport(dir *os.Root, tmp string, log reportFile, count int, trimErr e
 }
 
 func check(home, dir *os.Root, p policy, now time.Time, free func() (int64, error), notify func(string) error, out io.Writer) error {
-	return checkWithReview(home, dir, p, now, free, notify, out, (*inventory).external)
+	return checkWithReview(home, dir, p, now, free, notify, out, (*inventory).external, tempRoot())
 }
 
-func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (int64, error), notify func(string) error, out io.Writer, inspect func(*inventory)) error {
+func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (int64, error), notify func(string) error, out io.Writer, inspect func(*inventory), tempDir string) error {
 	lock, err := dir.Open(".")
 	if err != nil {
 		return err
@@ -304,7 +306,11 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	critical := available < 2*gib
 	enteredCritical := critical && (len(s.Recent) == 0 || s.Recent[len(s.Recent)-1].Free >= 2*gib)
 	low, rapid, deep := s.sample(now, available)
-	deep = deep || changed || enteredCritical || (p.allows("rust") && s.Rust == nil)
+	deep = deep || changed || enteredCritical || (p.allows("rust") && s.Rust == nil) || (p.Deep && s.Temp == nil)
+	var tempAlert bool
+	if !p.Deep {
+		s.Temp = nil
+	}
 	enteredLow := low && !s.WasLow
 	var done result
 	var grew int64
@@ -313,6 +319,11 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 		cutoff := now.Add(-time.Duration(p.Days) * 24 * time.Hour)
 		r := scanPolicy(home, cutoff, p)
 		name, grew = growth(s.Sizes, r.Sizes)
+		if p.Deep {
+			current := r.temp.measure(tempDir)
+			tempAlert = current.update(s.Temp)
+			s.Temp = &current
+		}
 		if p.allows("rust") {
 			if delta := r.Rust.growth(s.Rust); delta > grew {
 				name, grew = "Rust build target", delta
@@ -322,10 +333,12 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 			s.Rust = nil
 		}
 		s.LastScan, s.Sizes, s.Skipped = now, r.Sizes, r.Skipped
-		s.Eligible = 0
+		s.Eligible, s.OtherCaches = 0, 0
 		for _, c := range r.Files {
 			if p.allows(c.category) {
 				s.Eligible += allocated(c.info)
+			} else {
+				s.OtherCaches += allocated(c.info)
 			}
 		}
 		if low && s.Eligible > 0 && now.Sub(s.LastTrim) >= 24*time.Hour {
@@ -397,7 +410,11 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 				message += " · alerts only"
 			} else if s.Eligible == 0 && done.count == 0 {
 				message += " · no approved files eligible"
-				if s.Rust != nil {
+				if s.Temp != nil && s.Temp.Total >= 100<<20 {
+					if !tempAlert {
+						message += " · inspect with sarono temp"
+					}
+				} else if s.Rust != nil {
 					message += " · run sarono rust to see why"
 				} else {
 					message += " · inspect with sarono large"
@@ -423,6 +440,9 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	} else if done.skipped > 0 {
 		message += fmt.Sprintf(" · skipped: %d", done.skipped)
 	}
+	if tempAlert {
+		message += fmt.Sprintf(" · %s in temporary builds and caches · run sarono temp", sizeOf(s.Temp.Total))
+	}
 	if largeAlert {
 		message += fmt.Sprintf(" · new or growing large items · %d folders, %d files listed in sarono status", len(s.Large.Folders)+len(s.Large.Nested), len(s.Large.Files))
 	}
@@ -430,11 +450,11 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 		message += " · " + s.ReviewSummary
 	}
 	fmt.Fprintln(out, message)
-	alert := largeAlert || reviewAlert || critical || low || rapid || grew >= gib
+	alert := tempAlert || largeAlert || reviewAlert || critical || low || rapid || grew >= gib
 	if deep && s.Skipped > 0 {
 		fmt.Fprintf(out, "Incomplete scan, %d entries skipped.\n", s.Skipped)
 	}
-	send := alert && (largeAlert || reviewAlert || enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count > 0 || grew >= gib)
+	send := alert && (tempAlert || largeAlert || reviewAlert || enteredCritical || enteredLow || now.Sub(s.LastAlert) >= 6*time.Hour || done.count > 0 || grew >= gib)
 	if send || grew >= 100<<20 {
 		s.record(now, message)
 	}

@@ -67,6 +67,30 @@ saves the top paths and sizes locally for `sarono status`. A new entry
 or growth of at least 512 MiB since the previous ranking triggers an
 alert with counts. Only the local report shows the large-item paths.
 
+### Find temporary builds and caches
+
+Run `sarono temp` to see sizes by folder and type. Use `sarono temp --files`
+for individual paths. These are **review-only** findings of any age. They
+can include running programs and the only copy of a benchmark. Never
+assume the whole folder is disposable.
+
+Sarono checks your files in `/private/tmp` on macOS or `/tmp` on Linux.
+It looks up to three directories deep for Rust compiler caches marked by
+`.rustc_info.json` and Swift module caches, then follows recognized build
+layouts up to ten levels deep. In the first two directory levels and the
+root, it checks executable and gzip headers for Mach-O and ELF binaries.
+It never runs them. It also recognizes Next.js webpack, ESLint and
+TypeScript cache files under `.next/cache` in temporary builds and the
+home cache roots (`~/.cache` and, on macOS, `~/Library/Caches`).
+
+`sarono scan --deep` includes this report. With `enable --deep`, Sarono
+refreshes it during cache scans, normally hourly. It alerts at 512 MiB
+and again after another 512 MiB of growth. A drop lowers the baseline.
+`sarono status` shows the 15 largest groups and the size of other old
+package and app caches outside your automatic cleanup selection.
+Use `sarono scan --days 7 --files` to review those older caches.
+There is no `--auto temp` option.
+
 ### Review cleanup candidates
 
 Run `sarono scan --deep` to include a review in a cache preview. Use
@@ -256,7 +280,8 @@ with a trusted home directory and the standard cache layouts.
 `scan` is read-only. `check` runs one monitoring cycle and writes to
 `~/.sarono/state.json` in a private directory. The state includes recent
 free-space samples, monitored folder names and totals, the latest policy,
-the batch timestamp, Rust target summaries when enabled, daily review results,
+the batch timestamp, Rust target summaries when enabled, temporary build
+folder names and totals in deep mode, daily review results,
 and up to 20 events.
 
 After an automatic cleanup, the notification and `sarono status` show the
