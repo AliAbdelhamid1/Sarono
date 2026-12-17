@@ -53,6 +53,7 @@ type state struct {
 	LastReview                    time.Time
 	ReviewSummary                 string
 	Large                         largeReport
+	Rust                          *rustSummary
 }
 
 func (s *state) record(now time.Time, message string) {
@@ -156,16 +157,26 @@ func growth(previous, current map[string]int64) (string, int64) {
 const cleanupLog = "last-cleanup.log"
 
 type result struct {
-	categories     []string
-	count, skipped int
-	bytes          int64
+	categories              []string
+	count, skipped, blocked int
+	invalidated             int64
+	bytes                   int64
 }
 
 func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int64, error), budget int64, log io.Writer) (result, error) {
 	var done result
 	var headroom int64
-	guards := map[string]cargoLocks{}
+	// scanPolicy keeps each target contiguous, so a build can resume
+	// as soon as we move on to the next target.
+	var group string
+	var locks cargoLocks
+	defer func() { locks.close() }()
 	for _, c := range r.Files {
+		if group != "" && group != c.group {
+			locks.close()
+			locks = nil
+			group = ""
+		}
 		size := allocated(c.info)
 		if !p.allows(c.category) || size > budget-done.bytes {
 			continue
@@ -182,11 +193,16 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 			headroom = min(64<<20, p.Minimum-available)
 		}
 		if c.category == "rust" {
-			locks, checked := guards[c.group]
-			if !checked {
-				locks = r.rust[c.group].guard(home, cutoff)
-				guards[c.group] = locks
-				defer locks.close()
+			if group != c.group {
+				group = c.group
+				target := r.rust[group]
+				locks = target.guard(home, cutoff)
+				if len(locks) == 0 {
+					done.blocked++
+					if target.row != nil {
+						done.invalidated += target.row.Matched
+					}
+				}
 			}
 			if len(locks) == 0 {
 				done.skipped++
@@ -195,7 +211,19 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 		}
 		if err := remove(home, c, cutoff); err != nil {
 			done.skipped++
+			done.invalidated += size
+			if c.category == "rust" {
+				r.rust[c.group].row.Eligible -= size
+			}
 			continue
+		}
+		if c.category == "rust" {
+			row := r.rust[c.group].row
+			row.Eligible -= size
+			row.removed += size
+			row.removedCount++
+			row.Bytes -= size
+			row.Matched -= size
 		}
 		// Rust targets are excluded from the folder growth baseline.
 		if _, tracked := r.Sizes[c.group]; tracked {
@@ -276,7 +304,7 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	critical := available < 2*gib
 	enteredCritical := critical && (len(s.Recent) == 0 || s.Recent[len(s.Recent)-1].Free >= 2*gib)
 	low, rapid, deep := s.sample(now, available)
-	deep = deep || changed || enteredCritical
+	deep = deep || changed || enteredCritical || (p.allows("rust") && s.Rust == nil)
 	enteredLow := low && !s.WasLow
 	var done result
 	var grew int64
@@ -285,6 +313,14 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 		cutoff := now.Add(-time.Duration(p.Days) * 24 * time.Hour)
 		r := scanPolicy(home, cutoff, p)
 		name, grew = growth(s.Sizes, r.Sizes)
+		if p.allows("rust") {
+			if delta := r.Rust.growth(s.Rust); delta > grew {
+				name, grew = "Rust build target", delta
+			}
+			s.Rust = &r.Rust
+		} else {
+			s.Rust = nil
+		}
 		s.LastScan, s.Sizes, s.Skipped = now, r.Sizes, r.Skipped
 		s.Eligible = 0
 		for _, c := range r.Files {
@@ -301,7 +337,12 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 				return err
 			}
 			done, err = trimAndReport(home, dir, r, p, now, cutoff, free)
-			s.Eligible -= done.bytes
+			s.Eligible -= done.bytes + done.invalidated
+			for _, row := range r.Rust.Targets {
+				if row.removedCount > 0 {
+					s.record(now, fmt.Sprintf("Rust cleanup · %d files (%s) from %q", row.removedCount, sizeOf(row.removed), "~/"+row.Path))
+				}
+			}
 			if done.count == 0 {
 				// We know nothing was removed. An unexpected exit leaves the
 				// on-disk reservation intact until the next day.
@@ -319,6 +360,9 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 					notifyErr = notify(fmt.Sprintf("Cleanup interrupted · %d files removed (%s) · see sarono status", done.count, sizeOf(done.bytes)))
 				}
 				return errors.Join(err, saveErr, notifyErr)
+			}
+			if done.count > 0 {
+				s.record(now, fmt.Sprintf("Free space before and after cleanup · %s → %s", sizeOf(s.Recent[len(s.Recent)-1].Free), sizeOf(available)))
 			}
 			s.Recent[len(s.Recent)-1].Free = available
 		}
@@ -353,12 +397,19 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 				message += " · alerts only"
 			} else if s.Eligible == 0 && done.count == 0 {
 				message += " · no approved files eligible"
+				if s.Rust != nil {
+					message += " · run sarono rust to see why"
+				} else {
+					message += " · inspect with sarono large"
+				}
+			} else if done.count == 0 && now.Sub(s.LastTrim) < 24*time.Hour {
+				message += " · daily limit in effect until " + s.LastTrim.Add(24*time.Hour).Local().Format("02 Jan 15:04 MST")
 			}
 		} else {
 			message += " · target restored"
 		}
 	}
-	if rapid {
+	if rapid && !low {
 		message += " · down 2 GiB or more in an hour"
 	}
 	if grew >= 100<<20 {
@@ -367,7 +418,9 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	if done.count > 0 {
 		message = fmt.Sprintf("%s files removed: %d (%s) · %s", strings.Join(done.categories, ", "), done.count, sizeOf(done.bytes), message)
 	}
-	if done.skipped > 0 {
+	if done.blocked > 0 {
+		message += fmt.Sprintf(" · %d Rust targets protected during recheck", done.blocked)
+	} else if done.skipped > 0 {
 		message += fmt.Sprintf(" · skipped: %d", done.skipped)
 	}
 	if largeAlert {

@@ -47,6 +47,7 @@ type candidate struct {
 }
 
 type report struct {
+	Rust    rustSummary
 	rust    map[string]rustTarget
 	Sizes   map[string]int64
 	Skipped int

@@ -64,8 +64,9 @@ func TestRustOptInAndBudget(t *testing.T) {
 	if len(scanPolicy(h, cutoff, policy{Auto: []string{"cargo"}}).Files) != 0 {
 		t.Fatal("cargo included Rust output")
 	}
+	must(t, h.Chtimes(rustLib, old.Add(-24*time.Hour), old.Add(-24*time.Hour)))
 	r := scanPolicy(h, cutoff, p)
-	if len(r.Files) != 2 || len(r.Sizes) != 0 {
+	if len(r.Files) != 2 || r.Files[0].name != rustBin || len(r.Sizes) != 0 {
 		t.Fatalf("unexpected Rust preview %+v", r.Files)
 	}
 	var output bytes.Buffer
@@ -202,4 +203,100 @@ func TestRustCleanupReport(t *testing.T) {
 		t.Fatal("skipped files changed the previous report")
 	}
 	exists(t, h, rustLib, true)
+}
+
+func TestRustExplanations(t *testing.T) {
+	h, _ := rustFixture(t)
+	p, files, _, err := options("rust", []string{"--days", "7", "--files"})
+	must(t, err)
+	if !files || len(p.Auto) != 0 {
+		t.Fatal("read-only options")
+	}
+	if _, _, _, err = options("rust", []string{"--auto=rust"}); err == nil {
+		t.Fatal("accepted auto on preview")
+	}
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	reason := func(want string) {
+		t.Helper()
+		var r report
+		r.scanRust(h, cutoff)
+		if len(r.Rust.Targets) != 1 || len(r.Files) != 0 {
+			t.Fatal(r)
+		}
+		row := r.Rust.Targets[0]
+		if row.Bytes <= row.Matched || row.Matched == 0 || row.Eligible != 0 || !strings.Contains(row.Reason, want) {
+			t.Fatal(want, *row)
+		}
+		var b bytes.Buffer
+		r.Rust.show(&b, 7)
+		if !strings.Contains(b.String(), want) || !strings.Contains(b.String(), rustRepo) {
+			t.Fatal(b.String())
+		}
+	}
+	must(t, h.Chtimes(rustLib, now, old))
+	reason("recent target activity")
+	must(t, h.Chtimes(rustLib, old, old))
+	must(t, h.Chtimes(rustProject+"/src/main.rs", now, now))
+	reason("recent source changes")
+	must(t, h.Chtimes(rustProject+"/src/main.rs", old, old))
+	f, err := h.Open(rustDir + "debug/.cargo-lock")
+	must(t, err)
+	must(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	reason("Cargo lock busy")
+	must(t, f.Close())
+	t.Setenv("BUSY", "fail")
+	reason("cannot verify open files")
+	t.Setenv("BUSY", strings.TrimPrefix(h.Name(), "/")+"/"+rustRepo)
+	reason("open file or working directory")
+	must(t, h.Symlink("outside", rustDir+"debug/alias"))
+	reason("debug/alias")
+	exists(t, h, rustLib, true)
+	exists(t, h, rustBin, true)
+}
+
+func TestRustRecheckAndNextBatch(t *testing.T) {
+	h, d := rustFixture(t)
+	p := policy{Minimum: 15 * gib, Days: 7, Auto: []string{"rust"}}
+	calls := 0
+	low := func() (int64, error) {
+		calls++
+		if calls == 2 {
+			t.Setenv("BUSY", "fail")
+		}
+		return gib, nil
+	}
+	var out bytes.Buffer
+	must(t, check(h, d, p, now, low, nil, &out))
+	s, err := readState(d)
+	must(t, err)
+	if s.Eligible != 0 || s.Rust.Targets[0].Eligible != 0 || !s.LastTrim.IsZero() || !strings.Contains(s.Rust.Targets[0].Reason, "lsof") || !strings.Contains(out.String(), "protected during recheck") {
+		t.Fatal(s, out.String())
+	}
+	t.Setenv("BUSY", "other")
+	must(t, check(h, d, p, now.Add(time.Hour), low, nil, &out))
+	exists(t, h, rustLib, false)
+	exists(t, h, rustBin, false)
+	s, err = readState(d)
+	must(t, err)
+	if s.Rust.Targets[0].Matched != 0 || !strings.Contains(strings.Join(s.Events, " "), "Rust cleanup · 2 files") {
+		t.Fatal(s)
+	}
+	put(t, h, rustLib)
+	must(t, check(h, d, p, now.Add(2*time.Hour), low, nil, &out))
+	exists(t, h, rustLib, true)
+	must(t, check(h, d, p, now.Add(25*time.Hour), low, nil, &out))
+	exists(t, h, rustLib, false)
+}
+
+func TestRustGrowthUsesFullTarget(t *testing.T) {
+	row := &rustRow{Path: rustDir, Bytes: 3 * gib, Eligible: 2 * gib}
+	report := rustSummary{Targets: []*rustRow{row}}
+	previous := &rustSummary{Targets: []*rustRow{{Path: rustDir, Bytes: 3 * gib}}}
+	if report.growth(nil) != 0 || report.growth(previous) != 0 {
+		t.Fatal("false growth on initial scan or expiry")
+	}
+	row.Bytes += gib
+	if report.growth(previous) != gib || row.Growth != gib {
+		t.Fatal(row)
+	}
 }

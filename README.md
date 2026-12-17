@@ -139,8 +139,26 @@ Preview a shorter window with `sarono scan --days 3` before opting in.
 
 ### Rust build caches in idle worktrees
 
-Preview the `rust` category before enabling it. For a Mac with an existing
-monitor, disable it before running the new enable command.
+Run `sarono rust` for a fresh, read-only check of supported Git worktrees.
+It shows the total size of each target, the subset matching compiler cache
+patterns and how much passes every cleanup check. A protected target
+shows the first blocking reason. An age threshold is the earliest time
+the observed file activity could pass the age check. Further use moves
+that time forward, and all other checks must still pass.
+
+```sh
+sarono rust
+sarono rust --days 14 --files
+```
+
+With automatic Rust cleanup enabled, `sarono status` also shows the last
+Rust scan, the free-space shortfall and any daily limit in effect. This
+scan runs with the routine cache scans, independently of the daily large
+item snapshot. Growth alerts use the full target size, including active
+builds. Worktree paths stay in local reports.
+
+Preview the `rust` category before enabling it. On a Mac with an existing
+monitor, run `sarono disable` before the new enable command.
 
 ```sh
 sarono scan --auto rust --days 7 --files
@@ -157,6 +175,9 @@ directory in the checkout, or a busy Cargo lock block cleanup. Sarono needs
 Git and `lsof` and skips cleanup if these checks fail. It repeats the checks
 and holds the existing Cargo locks during deletion. These checks depend
 on filesystem timestamps and the processes visible to the current user.
+An unexpected symlink anywhere in a target protects the whole target.
+A build in a VM or container may be invisible to the host. Leave the rule
+disabled for shared worktrees if builds do not honor the host locks.
 
 Only recognized compiler intermediates under `debug` and `release` are
 eligible. Sarono preserves final executables, hard links, source, lockfiles,
@@ -176,9 +197,13 @@ cleanup stops when free space recovers.
   event, a drop below 2 GiB free, large folder growth, or a cleanup can
   trigger an earlier alert.
 - Only trim below the free-space target. Start with the oldest modification
-  times. Check space again during cleanup and stop once the target is
-  observed. Limit cleanup to one batch of up to 2 GiB per 24 hours. An
-  interrupted batch still counts. A single file can overshoot the target.
+  times. Group each Rust target by its oldest candidate, trimming incremental
+  data and object files before library files to reduce rebuild costs.
+  Recheck space during cleanup and stop once the target is observed.
+  A single file can overshoot the target.
+- Limit automatic cleanup to one batch of up to 2 GiB per 24 hours.
+  A confirmed empty batch leaves the allowance available for a later scan.
+  A crash or a partial deletion keeps the reservation.
 - Leave files alone if they were accessed **or** modified within the
   retention period (7 days by default, minimum 3). Filesystem access times
   can be stale or disabled. A timestamp doesn't prove a file is unused.
@@ -231,15 +256,19 @@ with a trusted home directory and the standard cache layouts.
 `scan` is read-only. `check` runs one monitoring cycle and writes to
 `~/.sarono/state.json` in a private directory. The state includes recent
 free-space samples, monitored folder names and totals, the latest policy,
-the batch timestamp, the optional daily review summary and large-item rankings,
+the batch timestamp, Rust target summaries when enabled, daily review results,
 and up to 20 events.
 
 After an automatic cleanup, the notification and `sarono status` show the
-categories, file count and total allocated size. For the time and exact
-paths of the latest batch that removed files, run
+categories, file count and total allocated size. Recent events include
+per-target Rust totals and free space measured before and after cleanup.
+For the time and exact paths of the latest completed batch, run
 `cat ~/.sarono/last-cleanup.log`. This private report lists the allocated
 bytes of each deleted file. Checks that remove nothing leave it intact.
-The next batch that removes files replaces it.
+The next completed batch that removes files replaces it. If a batch
+fails, check `sarono status` for an interrupted report. These private
+`cleanup-*.tmp` files may be incomplete, especially after a crash or disk
+write failure.
 
 Sarono sends no telemetry. Docker checks use a local Unix socket.
 Treat paths and notifications as private when sharing diagnostics.

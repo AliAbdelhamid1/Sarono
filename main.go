@@ -16,6 +16,7 @@ import (
 const usage = `Sarono · Disk pressure monitor
 
   sarono scan      Preview cache sizes and eligible files (default)
+  sarono rust      Explain Rust cache sizes and protection reasons (read-only)
   sarono large     Rank large folders and files by space used (read-only)
   sarono review    Inspect projects, AI tools, installers, Docker and simulators
   sarono enable    Enable five-minute checks at login on macOS
@@ -26,11 +27,12 @@ const usage = `Sarono · Disk pressure monitor
 Options for scan, enable and check
   --min-free GiB      Low-space threshold (default 15)
   --days N            Keep files used in the last N days (default 7, minimum 3)
+                      Also applies to sarono rust.
   --auto LIST         Allow permanent cleanup only below the threshold
                       Comma-separated categories. Omit for alerts only.
                       Include rust to scan idle worktree compiler caches.
   --deep              Include manual review (once daily in monitoring mode)
-  --files             Show eligible paths (scan only)
+  --files             Show eligible paths (scan and rust)
   --notify            Send macOS notifications (check only, implicit for enable)
 
 Automatic cleanup is limited to 2 GiB per 24 hours.
@@ -48,17 +50,19 @@ func categories() []string {
 func options(command string, args []string) (policy, bool, bool, error) {
 	var p policy
 	var auto string
-	var minimum int64
+	minimum := int64(15)
 	var files, notify bool
 	fs := flag.NewFlagSet("sarono", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	if command == "scan" || command == "enable" || command == "check" {
 		fs.BoolVar(&p.Deep, "deep", false, "")
-		fs.Int64Var(&minimum, "min-free", 15, "")
-		fs.IntVar(&p.Days, "days", 7, "")
+		fs.Int64Var(&minimum, "min-free", minimum, "")
 		fs.StringVar(&auto, "auto", "", "")
 	}
-	if command == "scan" {
+	if command == "scan" || command == "enable" || command == "check" || command == "rust" {
+		fs.IntVar(&p.Days, "days", 7, "")
+	}
+	if command == "scan" || command == "rust" {
 		fs.BoolVar(&files, "files", false, "")
 	}
 	if command == "check" {
@@ -94,6 +98,9 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 		fmt.Fprintln(out, "Low disk space. Run sarono large to find what uses the most space.")
 	}
 	showSizes(out, r.Sizes, r.Skipped)
+	if p.allows("rust") {
+		r.Rust.show(out, p.Days)
+	}
 	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
 	var total, selected int64
 	for _, category := range categories() {
@@ -131,7 +138,7 @@ func run(args []string) error {
 	switch command {
 	case "help":
 		return flag.ErrHelp
-	case "scan", "large", "review", "status", "enable", "disable", "check":
+	case "scan", "rust", "large", "review", "status", "enable", "disable", "check":
 	default:
 		return errors.New("unknown command, see sarono --help")
 	}
@@ -172,6 +179,17 @@ func run(args []string) error {
 	now := time.Now()
 	free := func() (int64, error) { return diskFree(home) }
 	switch command {
+	case "rust":
+		var r report
+		r.scanRust(home, now.Add(-time.Duration(p.Days)*24*time.Hour))
+		fmt.Println("Rust build cache preview · read-only")
+		r.Rust.show(os.Stdout, p.Days)
+		if files {
+			for _, c := range r.Files {
+				fmt.Printf("  %s  %q\n", sizeOf(allocated(c.info)), "~/"+c.name)
+			}
+		}
+		return nil
 	case "large":
 		return large(home, args, os.Stdout)
 	case "review":
@@ -246,8 +264,31 @@ func run(args []string) error {
 		last := s.Recent[len(s.Recent)-1]
 		fmt.Printf("Last check %s · %s free · target %s · %s · keep %d days\n", last.At.Format(time.RFC822), sizeOf(last.Free), sizeOf(s.Policy.Minimum), s.Policy.mode(), s.Policy.Days)
 		fmt.Printf("Last scan %s · %s eligible for automatic cleanup\n", s.LastScan.Format(time.RFC822), sizeOf(s.Eligible))
+		if last.Free < s.Policy.Minimum {
+			fmt.Printf("Shortfall · %s to reach the target\n", sizeOf(s.Policy.Minimum-last.Free))
+		}
+		if len(s.Policy.Auto) > 0 {
+			fmt.Printf("Automatic cleanup · up to %s per 24 hours", sizeOf(batchLimit))
+			if next := s.LastTrim.Add(24 * time.Hour); now.Before(next) {
+				fmt.Printf(" · next batch no earlier than %s", next.Local().Format(time.RFC822))
+			}
+			fmt.Println()
+		}
+		if s.Policy.allows("rust") {
+			if s.Rust != nil {
+				s.Rust.show(os.Stdout, s.Policy.Days)
+			}
+			fmt.Println("Run sarono rust for a fresh, read-only scan.")
+		}
 		if regular(dir, cleanupLog) {
 			fmt.Printf("Last automatic cleanup report · ~/.sarono/%s\n", cleanupLog)
+		}
+		if names, err := entries(dir); err == nil {
+			for _, name := range names {
+				if strings.HasPrefix(name, "cleanup-") && strings.HasSuffix(name, ".tmp") {
+					fmt.Printf("Possibly interrupted cleanup · inspect %q\n", "~/.sarono/"+name)
+				}
+			}
 		}
 		if len(s.Recent) > 1 {
 			first := s.Recent[0]
@@ -255,7 +296,7 @@ func run(args []string) error {
 		}
 		showSizes(os.Stdout, s.Sizes, s.Skipped)
 		if s.Policy.Deep && !s.LastReview.IsZero() {
-			fmt.Printf("Last manual cleanup preview %s · %s\n", s.LastReview.Format(time.RFC822), s.ReviewSummary)
+			fmt.Printf("Daily snapshot from %s · %s\n", s.LastReview.Format(time.RFC822), s.ReviewSummary)
 			s.Large.show(os.Stdout, largeMinimum)
 		}
 		for _, event := range s.Events {
