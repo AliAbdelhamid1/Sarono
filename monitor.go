@@ -15,7 +15,7 @@ import (
 
 const (
 	gib        = 1 << 30
-	batchLimit = 2 * gib
+	batchLimit = 5 * gib
 )
 
 type policy struct {
@@ -172,12 +172,20 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 	// as soon as we move on to the next target.
 	var group string
 	var locks cargoLocks
-	defer func() { locks.close() }()
+	var scratch *os.Root
+	release := func() {
+		locks.close()
+		locks = nil
+		if scratch != nil {
+			scratch.Close()
+			scratch = nil
+		}
+		group = ""
+	}
+	defer release()
 	for _, c := range r.Files {
 		if group != "" && group != c.group {
-			locks.close()
-			locks = nil
-			group = ""
+			release()
 		}
 		size := allocated(c.info)
 		if !p.allows(c.category) || size > budget-done.bytes {
@@ -211,7 +219,24 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 				continue
 			}
 		}
-		if err := remove(home, c, cutoff); err != nil {
+		root := home
+		item := c
+		if c.category == "temp" {
+			plan := r.tempPlans[c.group]
+			if group != c.group {
+				group = c.group
+				scratch, locks = plan.guard(home, cutoff)
+			}
+			if scratch == nil {
+				done.skipped++
+				done.invalidated += size
+				continue
+			}
+			root = scratch
+			item.name = strings.TrimPrefix(c.name, plan.root+"/")
+			plan.row.Eligible -= size
+		}
+		if err := remove(root, item, cutoff); err != nil {
 			done.skipped++
 			done.invalidated += size
 			if c.category == "rust" {
@@ -227,6 +252,12 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 			row.Bytes -= size
 			row.Matched -= size
 		}
+		if c.category == "temp" {
+			row := r.tempPlans[c.group].row
+			row.Count--
+			row.Bytes -= size
+			r.Temp.Total -= size
+		}
 		// Rust targets are excluded from the folder growth baseline.
 		if _, tracked := r.Sizes[c.group]; tracked {
 			r.Sizes[c.group] -= size
@@ -237,7 +268,7 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 		done.count++
 		done.bytes += size
 		headroom -= size
-		if _, err := fmt.Fprintf(log, "%s\t%d\t%q\n", c.category, size, "~/"+c.name); err != nil {
+		if _, err := fmt.Fprintf(log, "%s\t%d\t%q\n", c.category, size, c.displayName()); err != nil {
 			return done, fmt.Errorf("could not log removed file %q (%d bytes): %w", c.name, size, err)
 		}
 	}
@@ -306,9 +337,9 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	critical := available < 2*gib
 	enteredCritical := critical && (len(s.Recent) == 0 || s.Recent[len(s.Recent)-1].Free >= 2*gib)
 	low, rapid, deep := s.sample(now, available)
-	deep = deep || changed || enteredCritical || (p.allows("rust") && s.Rust == nil) || (p.Deep && s.Temp == nil)
+	deep = deep || changed || enteredCritical || (p.allows("rust") && s.Rust == nil) || ((p.Deep || p.allows("temp")) && s.Temp == nil)
 	var tempAlert bool
-	if !p.Deep {
+	if !p.Deep && !p.allows("temp") {
 		s.Temp = nil
 	}
 	enteredLow := low && !s.WasLow
@@ -317,13 +348,8 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	var name string
 	if deep {
 		cutoff := now.Add(-time.Duration(p.Days) * 24 * time.Hour)
-		r := scanPolicy(home, cutoff, p)
+		r := scanPolicyAt(home, cutoff, p, tempDir)
 		name, grew = growth(s.Sizes, r.Sizes)
-		if p.Deep {
-			current := r.temp.measure(tempDir)
-			tempAlert = current.update(s.Temp)
-			s.Temp = &current
-		}
 		if p.allows("rust") {
 			if delta := r.Rust.growth(s.Rust); delta > grew {
 				name, grew = "Rust build target", delta
@@ -378,6 +404,10 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 				s.record(now, fmt.Sprintf("Free space before and after cleanup · %s → %s", sizeOf(s.Recent[len(s.Recent)-1].Free), sizeOf(available)))
 			}
 			s.Recent[len(s.Recent)-1].Free = available
+		}
+		if r.Temp != nil {
+			tempAlert = r.Temp.update(s.Temp)
+			s.Temp = r.Temp
 		}
 	}
 	reviewAlert, largeAlert := false, false

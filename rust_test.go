@@ -44,12 +44,17 @@ func rustFixture(t *testing.T) (*os.Root, *os.Root) {
 	must(t, h.WriteFile(rustDir+"CACHEDIR.TAG", []byte("Signature: 8a477f597d28d172789f06886806bc55\n"), 0600))
 	must(t, h.Chtimes(rustDir+"CACHEDIR.TAG", old, old))
 	ageDirs(t, h)
-	// Control process visibility without depending on the CI host's lsof.
+	mockOpenFiles(t)
+	return h, d
+}
+
+// Control process visibility without depending on the CI host's lsof.
+func mockOpenFiles(t *testing.T) {
+	t.Helper()
 	tools := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(tools, "lsof"), []byte("#!/bin/sh\n[ \"$BUSY\" = fail ] && exit 1\nprintf 'p123\\000\\nf1\\000n/%s\\000\\n' \"$BUSY\"\n"), 0700))
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("BUSY", "other")
-	return h, d
 }
 
 func TestRustOptInAndBudget(t *testing.T) {
@@ -146,7 +151,7 @@ func TestRustRejectsUntrustedOutput(t *testing.T) {
 	must(t, h.Link(rustLib, "outside"))
 	verify(1)
 	must(t, h.Symlink("outside", rustDir+"debug/alias"))
-	verify(0)
+	verify(1)
 	must(t, h.Remove(rustDir+"debug/alias"))
 	must(t, h.Rename(rustDir+"CACHEDIR.TAG", "backup"))
 	verify(0)
@@ -249,7 +254,7 @@ func TestRustExplanations(t *testing.T) {
 	t.Setenv("BUSY", strings.TrimPrefix(h.Name(), "/")+"/"+rustRepo)
 	reason("open file or working directory")
 	must(t, h.Symlink("outside", rustDir+"debug/alias"))
-	reason("debug/alias")
+	reason("open file or working directory")
 	exists(t, h, rustLib, true)
 	exists(t, h, rustBin, true)
 }
@@ -298,5 +303,38 @@ func TestRustGrowthUsesFullTarget(t *testing.T) {
 	row.Bytes += gib
 	if report.growth(previous) != gib || row.Growth != gib {
 		t.Fatal(row)
+	}
+}
+
+func TestRustSkipLinksAndRecheckChanges(t *testing.T) {
+	h, _ := rustFixture(t)
+	p := policy{Minimum: 25 * gib, Auto: []string{"rust"}}
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	const link = rustDir + "debug/build/swift/release"
+	const alias = rustDir + "release/deps/libalias-3456789abcdef012.rlib"
+	put(t, h, "outside/keep")
+	must(t, h.MkdirAll(filepath.Dir(link), 0700))
+	must(t, h.Symlink(filepath.Join(h.Name(), "outside"), link))
+	must(t, h.Symlink(filepath.Join(h.Name(), "outside/keep"), alias))
+	r := scanPolicy(h, cutoff, p)
+	if len(r.Files) != 2 {
+		t.Fatal(r.Files)
+	}
+	low := func() (int64, error) { return gib, nil }
+	must(t, h.Remove(link))
+	must(t, h.Symlink("out/Products/Release", link))
+	done, err := trim(h, r, p, cutoff, low, batchLimit, io.Discard)
+	must(t, err)
+	if done.count != 0 || done.blocked != 1 {
+		t.Fatal(done)
+	}
+	r = scanPolicy(h, cutoff, p)
+	done, err = trim(h, r, p, cutoff, low, batchLimit, io.Discard)
+	must(t, err)
+	if done.count != 2 {
+		t.Fatal(done)
+	}
+	for _, name := range []string{"outside/keep", link, alias} {
+		exists(t, h, name, true)
 	}
 }

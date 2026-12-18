@@ -70,8 +70,8 @@ alert with counts. Only the local report shows the large-item paths.
 ### Find temporary builds and caches
 
 Run `sarono temp` to see sizes by folder and type. Use `sarono temp --files`
-for individual paths. These are **review-only** findings of any age. They
-can include running programs and the only copy of a benchmark. Never
+for individual paths. This read-only inventory includes files of any age,
+including running programs and the only copy of a benchmark. Never
 assume the whole folder is disposable.
 
 Sarono checks your files in `/private/tmp` on macOS or `/tmp` on Linux.
@@ -89,7 +89,34 @@ and again after another 512 MiB of growth. A drop lowers the baseline.
 `sarono status` shows the 15 largest groups and the size of other old
 package and app caches outside your automatic cleanup selection.
 Use `sarono scan --days 7 --files` to review those older caches.
-There is no `--auto temp` option.
+
+### Automatic cleanup of temporary compiler caches
+
+Preview the narrower set of files eligible for removal with
+`sarono scan --auto temp --days 7 --files`. To include idle Rust worktrees
+and keep deep monitoring on a Mac, use the following settings after
+disabling any existing login agent.
+
+```sh
+sarono enable --deep --auto rust,temp --days 7 --min-free 25
+```
+
+The `temp` category checks compiler caches on the home volume under the
+system temporary directory. It requires a Rust cache marker
+(`.rustc_info.json`) and existing Cargo profile locks for Rust, or
+`modules.timestamp` in a recognized Swift cache. Only Rust compiler
+intermediates and hashed Swift and Clang module files qualify.
+Executables, archives, Next.js caches, source files and directories stay
+outside automatic temporary cleanup.
+
+A recently used regular file anywhere in the cache protects the group.
+Sarono skips Git checkouts and checks for open files and working
+directories in the enclosing temporary workspace with `lsof`. It repeats
+these checks, compares the cache contents with the scan and holds Cargo
+locks during Rust cleanup. A failed check leaves the cache alone.
+Swift has no equivalent Cargo lock. Timestamps and visible processes can
+miss activity, especially with containers or shared builds. Leave `temp`
+disabled for those workloads. The category works without `--deep`.
 
 ### Review cleanup candidates
 
@@ -146,7 +173,7 @@ agent before changing its settings.
 
 ```sh
 sarono scan --auto go,pip,brew,vsix,code --days 7 --files
-sarono enable --auto go,pip,brew,vsix,code --days 7 --min-free 15
+sarono enable --auto go,pip,brew,vsix,code --days 7 --min-free 25
 ```
 
 **Enabling automatic cleanup can permanently delete eligible files on the
@@ -156,9 +183,10 @@ download again. Package availability can change and offline builds may fail.
 Clearing web caches can increase network use or make cached content unavailable
 offline. Close the relevant apps before testing cleanup.
 
-New commands use a seven-day retention period. Existing login agents keep
-their explicit settings until you disable and re-enable them. If you use an
-external timer and want to retain the previous default, add `--days 30`.
+New commands use a 25 GiB free-space target and seven-day retention period.
+The 5 GiB daily cap applies to all automatic cleanup after upgrading.
+Existing login agents keep their explicit settings until you disable and
+re-enable them. Use `--min-free 15` to keep the previous space target.
 Preview a shorter window with `sarono scan --days 3` before opting in.
 
 ### Rust build caches in idle worktrees
@@ -186,7 +214,7 @@ monitor, run `sarono disable` before the new enable command.
 
 ```sh
 sarono scan --auto rust --days 7 --files
-sarono enable --deep --auto rust --days 7 --min-free 15
+sarono enable --deep --auto rust --days 7 --min-free 25
 ```
 
 Sarono checks Git worktrees under `~/.t3/worktrees`, `~/.codex/worktrees`
@@ -199,7 +227,10 @@ directory in the checkout, or a busy Cargo lock block cleanup. Sarono needs
 Git and `lsof` and skips cleanup if these checks fail. It repeats the checks
 and holds the existing Cargo locks during deletion. These checks depend
 on filesystem timestamps and the processes visible to the current user.
-An unexpected symlink anywhere in a target protects the whole target.
+Sarono skips symbolic links inside a target without following or removing
+them. A link change between inspection and cleanup invalidates the scan.
+A linked target root, manifest, required marker or Cargo lock still blocks
+cleanup.
 A build in a VM or container may be invisible to the host. Leave the rule
 disabled for shared worktrees if builds do not honor the host locks.
 
@@ -213,7 +244,7 @@ cleanup stops when free space recovers.
 ## How it decides
 
 - Every five minutes, read available space on the home volume. Warn below
-  15 GiB by default or after a drop of at least 2 GiB within an hour.
+  25 GiB by default or after a drop of at least 2 GiB within an hour.
 - Measure monitored folders roughly hourly, on a new low-space event, and
   during rapid losses. Report the largest increase of at least 100 MiB in
   history. Alert when a folder grows by at least 1 GiB between scans.
@@ -225,7 +256,8 @@ cleanup stops when free space recovers.
   data and object files before library files to reduce rebuild costs.
   Recheck space during cleanup and stop once the target is observed.
   A single file can overshoot the target.
-- Limit automatic cleanup to one batch of up to 2 GiB per 24 hours.
+- Limit automatic cleanup to one batch of up to 5 GiB per 24 hours,
+  shared across all approved categories.
   A confirmed empty batch leaves the allowance available for a later scan.
   A crash or a partial deletion keeps the reservation.
 - Leave files alone if they were accessed **or** modified within the
@@ -247,6 +279,7 @@ and concurrent writes can change how much space actually returns.
 | `pip` | Hashed pip HTTP v2 records and bodies |
 | `npm` | SHA-512 objects in the npm content cache |
 | `rust` | Hashed compiler libraries, metadata, object files and incremental caches in idle worktrees |
+| `temp` | Idle temporary Rust compiler intermediates and hashed Swift and Clang modules |
 | `cargo` | Downloaded .crate archives from the default crates.io sparse registry |
 | `brew` | Hashed Homebrew bottle archives on macOS |
 | `thumb` | Hashed desktop thumbnail PNGs on Linux |

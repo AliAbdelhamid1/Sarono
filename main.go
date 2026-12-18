@@ -26,22 +26,23 @@ const usage = `Sarono · Disk pressure monitor
   sarono check     Take one scheduled reading, updating local history
 
 Options for scan, enable and check
-  --min-free GiB      Low-space threshold (default 15)
+  --min-free GiB      Low-space threshold (default 25)
   --days N            Keep files used in the last N days (default 7, minimum 3)
                       Also applies to sarono rust.
   --auto LIST         Allow permanent cleanup only below the threshold
                       Comma-separated categories. Omit for alerts only.
-                      Include rust to scan idle worktree compiler caches.
+                      Include rust for idle worktree compiler caches.
+                      Include temp for idle temporary Rust and Swift caches.
   --deep              Check temporary builds and include daily manual review
   --files             Show matching paths (scan, rust and temp)
   --notify            Send macOS notifications (check only, implicit for enable)
 
-Automatic cleanup is limited to 2 GiB per 24 hours.
+Automatic cleanup is limited to 5 GiB per 24 hours.
 Use sarono review --help for separate, interactive cleanup.
 `
 
 func categories() []string {
-	names := []string{"rust"}
+	names := []string{"rust", "temp"}
 	for _, r := range rules {
 		names = append(names, r.name)
 	}
@@ -51,7 +52,7 @@ func categories() []string {
 func options(command string, args []string) (policy, bool, bool, error) {
 	var p policy
 	var auto string
-	minimum := int64(15)
+	minimum := int64(25)
 	var files, notify bool
 	fs := flag.NewFlagSet("sarono", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -108,7 +109,7 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
 	var total, selected int64
 	for _, category := range categories() {
-		if category == "rust" && !p.allows(category) {
+		if (category == "rust" || category == "temp") && !p.allows(category) {
 			continue
 		}
 		var count int
@@ -120,7 +121,7 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 			count++
 			size += allocated(c.info)
 			if files {
-				fmt.Fprintf(out, "  %s  %q\n", sizeOf(allocated(c.info)), "~/"+c.name)
+				fmt.Fprintf(out, "  %s  %q\n", sizeOf(allocated(c.info)), c.displayName())
 			}
 		}
 		total += size
@@ -199,7 +200,7 @@ func run(args []string) error {
 		r.Rust.show(os.Stdout, p.Days)
 		if files {
 			for _, c := range r.Files {
-				fmt.Printf("  %s  %q\n", sizeOf(allocated(c.info)), "~/"+c.name)
+				fmt.Printf("  %s  %q\n", sizeOf(allocated(c.info)), c.displayName())
 			}
 		}
 		return nil
@@ -214,8 +215,10 @@ func run(args []string) error {
 		}
 		r := scanPolicy(home, now.Add(-time.Duration(p.Days)*24*time.Hour), p)
 		preview(os.Stdout, r, p, n, files)
+		if r.Temp != nil {
+			r.Temp.show(os.Stdout)
+		}
 		if p.Deep {
-			r.temp.measure(tempRoot()).show(os.Stdout)
 			measureLarge(home, "", largeMinimum, largeLimit).show(os.Stdout, largeMinimum)
 			v := newInventory(home, now, reviewDays)
 			v.collect()
@@ -295,7 +298,7 @@ func run(args []string) error {
 			}
 			fmt.Println("Run sarono rust for a fresh, read-only scan.")
 		}
-		if s.Policy.Deep && s.Temp != nil {
+		if s.Temp != nil {
 			s.Temp.show(os.Stdout)
 			if s.OtherCaches > 0 {
 				fmt.Printf("Other caches matching age and safety checks · %s · run sarono scan --days %d for details\n", sizeOf(s.OtherCaches), s.Policy.Days)

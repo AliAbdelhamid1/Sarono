@@ -61,7 +61,7 @@ func TestTempBuildsAndBinaries(t *testing.T) {
 	if _, files, _, err := options("temp", []string{"--files"}); err != nil || !files {
 		t.Fatal(files, err)
 	}
-	if _, _, _, err := options("check", []string{"--auto=temp"}); err == nil {
+	if _, _, _, err := options("temp", []string{"--auto=temp"}); err == nil {
 		t.Fatal("unexpected auto cleanup category")
 	}
 }
@@ -112,6 +112,9 @@ func TestTempGrowth(t *testing.T) {
 		alert bool
 	}{{100, false}, {450, false}, {512, true}, {512, false}, {600, false}, {20, false}, {532, true}} {
 		r := tempReport{Total: tc.mib << 20, Groups: make([]tempGroup, largeLimit+2)}
+		for i := range r.Groups {
+			r.Groups[i].Count = 1
+		}
 		if r.update(prev) != tc.alert || r.Omitted != 2 || len(r.Groups) != largeLimit {
 			t.Fatal(tc, r)
 		}

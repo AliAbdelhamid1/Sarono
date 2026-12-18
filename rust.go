@@ -132,7 +132,7 @@ func (t rustTarget) projectBlocker(v *inventory) string {
 	return ""
 }
 
-func worktreeBlocker(repo string) string {
+func openFileBlocker(repo string) string {
 	// Ignore Sarono's pinned directory handles, but include shells and binaries.
 	data, err := runTool("lsof", "-nP", "-a", "-u", strconv.Itoa(os.Geteuid()), "-p", "^"+strconv.Itoa(os.Getpid()), "-F0pn")
 	if err != nil || !bytes.Contains(data, []byte("\x00n/")) {
@@ -140,7 +140,7 @@ func worktreeBlocker(repo string) string {
 	}
 	prefix := []byte("\x00n" + repo)
 	if bytes.Contains(data, append(prefix, '/')) || bytes.Contains(data, append(prefix, 0)) {
-		return "open file or working directory in checkout"
+		return "open file or working directory"
 	}
 	return ""
 }
@@ -222,12 +222,14 @@ func (t rustTarget) inspect(v *inventory) ([]candidate, string) {
 		if path.Base(name) == ".git" {
 			row.Reason = "nested Git checkout"
 		}
-		if m.info.IsDir() {
+		// measure uses Lstat and includes link identity in the digest.
+		// Never follow a link or select it for deletion.
+		if m.info.IsDir() || m.info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		if !m.info.Mode().IsRegular() {
 			if row.Reason == "" {
-				row.Reason = fmt.Sprintf("link or special file %q", name)
+				row.Reason = fmt.Sprintf("special file %q", name)
 			}
 			continue
 		}
@@ -267,7 +269,7 @@ func (t rustTarget) inspect(v *inventory) ([]candidate, string) {
 	default:
 		row.Reason = t.projectBlocker(v)
 		if row.Reason == "" {
-			row.Reason = worktreeBlocker(path.Join(v.home.Name(), t.repo))
+			row.Reason = openFileBlocker(path.Join(v.home.Name(), t.repo))
 		}
 	}
 	if row.Reason != "" {
@@ -339,16 +341,29 @@ func (r *report) scanRust(home *os.Root, cutoff time.Time) {
 }
 
 func scanPolicy(home *os.Root, cutoff time.Time, p policy) report {
+	return scanPolicyAt(home, cutoff, p, tempRoot())
+}
+
+func scanPolicyAt(home *os.Root, cutoff time.Time, p policy, tempDir string) report {
 	r := scan(home, cutoff)
-	if !p.allows("rust") {
+	if p.Deep || p.allows("temp") {
+		current := r.temp.measure(tempDir)
+		r.Temp = &current
+		if p.allows("temp") {
+			r.planTemp(home, tempDir, cutoff)
+		}
+	}
+	if p.allows("rust") {
+		r.scanRust(home, cutoff)
+	}
+	if !p.allows("rust") && !p.allows("temp") {
 		return r
 	}
-	r.scanRust(home, cutoff)
 	// Group each target at its oldest candidate. Prefer incremental output
 	// over library files that can force a wider dependency rebuild.
 	oldest := map[string]time.Time{}
 	for _, c := range r.Files {
-		if c.category == "rust" && (oldest[c.group].IsZero() || c.info.ModTime().Before(oldest[c.group])) {
+		if c.compilerCache() && (oldest[c.group].IsZero() || c.info.ModTime().Before(oldest[c.group])) {
 			oldest[c.group] = c.info.ModTime()
 		}
 	}
@@ -359,7 +374,7 @@ func scanPolicy(home *os.Root, cutoff time.Time, p policy) report {
 		return 0
 	}
 	order := func(c candidate) time.Time {
-		if c.category == "rust" {
+		if c.compilerCache() {
 			return oldest[c.group]
 		}
 		return c.info.ModTime()
@@ -372,7 +387,7 @@ func scanPolicy(home *os.Root, cutoff time.Time, p policy) report {
 		if a.group != b.group {
 			return a.group < b.group
 		}
-		if a.category == "rust" && priority(a) != priority(b) {
+		if a.compilerCache() && priority(a) != priority(b) {
 			return priority(a) < priority(b)
 		}
 		return a.info.ModTime().Before(b.info.ModTime())

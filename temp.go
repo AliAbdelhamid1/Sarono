@@ -14,11 +14,12 @@ import (
 	"syscall"
 )
 
-// Temporary directories can contain the only copy of an experiment. These
-// measurements are deliberately separate from candidates accepted by trim.
+// Discovery includes unique binaries. Only planTemp can select compiler files.
 type tempGroup struct {
 	Kind, Dir string
 	Count     int
+	Reason    string
+	Eligible  int64
 	Bytes     int64
 }
 
@@ -74,8 +75,12 @@ func (s *tempScan) next(name string, size int64) {
 
 func (s *tempScan) measure(root string) tempReport {
 	if root != "" {
-		if err := s.walkRoot(root); err != nil {
+		dir, err := openTempRoot(root)
+		if err != nil {
 			s.skipped++
+		} else {
+			s.walk(dir, root, 0, "", "")
+			dir.Close()
 		}
 	}
 	r := tempReport{Skipped: s.skipped}
@@ -83,6 +88,11 @@ func (s *tempScan) measure(root string) tempReport {
 		r.Groups = append(r.Groups, g)
 		r.Total += g.Bytes
 	}
+	r.sortGroups()
+	return r
+}
+
+func (r *tempReport) sortGroups() {
 	sort.Slice(r.Groups, func(i, j int) bool {
 		a, b := r.Groups[i], r.Groups[j]
 		if a.Bytes != b.Bytes {
@@ -93,28 +103,26 @@ func (s *tempScan) measure(root string) tempReport {
 		}
 		return a.Kind < b.Kind
 	})
-	return r
 }
 
-func (s *tempScan) walkRoot(root string) error {
+func openTempRoot(root string) (*os.Root, error) {
 	before, err := os.Lstat(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !before.IsDir() {
-		return os.ErrInvalid
+		return nil, os.ErrInvalid
 	}
 	dir, err := os.OpenRoot(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer dir.Close()
 	after, err := dir.Stat(".")
 	if err != nil || !os.SameFile(before, after) {
-		return os.ErrInvalid
+		dir.Close()
+		return nil, os.ErrInvalid
 	}
-	s.walk(dir, root, 0, "", "")
-	return nil
+	return dir, nil
 }
 
 func (s *tempScan) walk(dir *os.Root, base string, depth int, cargo, swift string) {
@@ -230,6 +238,15 @@ func binaryKind(dir *os.Root, name string, info os.FileInfo) string {
 // Compare against the last alert or a lower reading so gradual increases
 // also trigger a notification. Bound the saved paths in the monitor state.
 func (r *tempReport) update(previous *tempReport) bool {
+	// A batch can empty a group or change which groups are largest.
+	kept := r.Groups[:0]
+	for _, g := range r.Groups {
+		if g.Count > 0 {
+			kept = append(kept, g)
+		}
+	}
+	r.Groups = kept
+	r.sortGroups()
 	if previous != nil {
 		r.Baseline = min(previous.Baseline, r.Total)
 	}
@@ -245,13 +262,18 @@ func (r *tempReport) update(previous *tempReport) bool {
 }
 
 func (r tempReport) show(out io.Writer) {
-	fmt.Fprintf(out, "\nTemporary builds and caches · %s · review only\n", sizeOf(r.Total))
+	fmt.Fprintf(out, "\nTemporary builds and caches · %s · inventory\n", sizeOf(r.Total))
 	for _, g := range r.Groups {
 		label := "files"
 		if g.Count == 1 {
 			label = "file"
 		}
 		fmt.Fprintf(out, "  %-17s %11s  %6d %-5s  %q\n", g.Kind, sizeOf(g.Bytes), g.Count, label, g.Dir)
+		if g.Reason != "" {
+			fmt.Fprintf(out, "    Protected · %s\n", g.Reason)
+		} else if g.Eligible > 0 {
+			fmt.Fprintf(out, "    %s eligible for automatic cleanup\n", sizeOf(g.Eligible))
+		}
 	}
 	if r.Omitted > 0 {
 		fmt.Fprintf(out, "  %d more groups · run sarono temp to see all.\n", r.Omitted)
@@ -260,6 +282,6 @@ func (r tempReport) show(out io.Writer) {
 		fmt.Fprintf(out, "  %d temporary entries skipped.\n", r.Skipped)
 	}
 	if r.Total > 0 {
-		fmt.Fprintln(out, "Active builds and unique binaries may be included. Sarono never deletes these findings automatically.")
+		fmt.Fprintln(out, "Only idle compiler files can qualify with --auto temp. Executables, archives and Next.js caches are review only.")
 	}
 }

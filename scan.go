@@ -46,13 +46,26 @@ type candidate struct {
 	info                       os.FileInfo
 }
 
+func (c candidate) compilerCache() bool {
+	return c.category == "rust" || c.category == "temp"
+}
+
+func (c candidate) displayName() string {
+	if c.category == "temp" {
+		return c.name
+	}
+	return "~/" + c.name
+}
+
 type report struct {
-	temp    tempScan
-	Rust    rustSummary
-	rust    map[string]rustTarget
-	Sizes   map[string]int64
-	Skipped int
-	Files   []candidate
+	Temp      *tempReport
+	tempPlans map[string]*tempPlan
+	temp      tempScan
+	Rust      rustSummary
+	rust      map[string]rustTarget
+	Sizes     map[string]int64
+	Skipped   int
+	Files     []candidate
 }
 
 func metadata(info os.FileInfo) *syscall.Stat_t {
