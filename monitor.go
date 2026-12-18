@@ -23,6 +23,22 @@ type policy struct {
 	Days    int
 	Auto    []string
 	Deep    bool
+	// Optional shorter retention for the temp category only. Zero uses Days.
+	TempHours int `json:",omitempty"`
+}
+
+func (p policy) tempCutoff(cutoff time.Time) time.Time {
+	if p.TempHours > 0 && p.TempHours < p.Days*24 {
+		return cutoff.Add(time.Duration(p.Days*24-p.TempHours) * time.Hour)
+	}
+	return cutoff
+}
+
+func (p policy) retention() string {
+	if p.TempHours > 0 {
+		return fmt.Sprintf("keep %d days · temporary caches %d hours", p.Days, p.TempHours)
+	}
+	return fmt.Sprintf("keep %d days", p.Days)
 }
 
 func (p policy) allows(category string) bool {
@@ -221,11 +237,15 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 		}
 		root := home
 		item := c
+		limit := cutoff
 		if c.category == "temp" {
 			plan := r.tempPlans[c.group]
+			// The plan keeps the cutoff it was scanned with, which may be
+			// shorter than the main retention period.
+			limit = plan.cutoff
 			if group != c.group {
 				group = c.group
-				scratch, locks = plan.guard(home, cutoff)
+				scratch, locks = plan.guard(home)
 			}
 			if scratch == nil {
 				done.skipped++
@@ -236,7 +256,7 @@ func trim(home *os.Root, r report, p policy, cutoff time.Time, free func() (int6
 			item.name = strings.TrimPrefix(c.name, plan.root+"/")
 			plan.row.Eligible -= size
 		}
-		if err := remove(root, item, cutoff); err != nil {
+		if err := remove(root, item, limit); err != nil {
 			done.skipped++
 			done.invalidated += size
 			if c.category == "rust" {
@@ -332,7 +352,7 @@ func checkWithReview(home, dir *os.Root, p policy, now time.Time, free func() (i
 	if err != nil {
 		return err
 	}
-	changed := s.Policy.Days != p.Days || s.Policy.Minimum != p.Minimum || !slices.Equal(s.Policy.Auto, p.Auto)
+	changed := s.Policy.Days != p.Days || s.Policy.TempHours != p.TempHours || s.Policy.Minimum != p.Minimum || !slices.Equal(s.Policy.Auto, p.Auto)
 	s.Policy = p
 	critical := available < 2*gib
 	enteredCritical := critical && (len(s.Recent) == 0 || s.Recent[len(s.Recent)-1].Free >= 2*gib)

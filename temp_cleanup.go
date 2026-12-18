@@ -16,6 +16,7 @@ var swiftOutput = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*-[A-Z0-9]{8,16}\.s
 
 type tempPlan struct {
 	root, rel, digest string
+	cutoff            time.Time
 	row               *tempGroup
 }
 
@@ -30,9 +31,9 @@ func (r *report) planTemp(home *os.Root, root string, cutoff time.Time) {
 		if !ok || rel == "" {
 			continue
 		}
-		p := &tempPlan{root: root, rel: rel, row: g}
+		p := &tempPlan{root: root, rel: rel, cutoff: cutoff, row: g}
 		var locks cargoLocks
-		dir, files, digest, reason := p.inspect(home, cutoff, &locks)
+		dir, files, digest, reason := p.inspect(home, &locks)
 		locks.close()
 		if dir != nil {
 			dir.Close()
@@ -52,9 +53,9 @@ func (r *report) planTemp(home *os.Root, root string, cutoff time.Time) {
 
 // Reopen the fixed scratch root, pin it for the batch, and check the entire
 // cache again under Cargo locks. No directory or lock file is ever removed.
-func (p *tempPlan) guard(home *os.Root, cutoff time.Time) (*os.Root, cargoLocks) {
+func (p *tempPlan) guard(home *os.Root) (*os.Root, cargoLocks) {
 	var locks cargoLocks
-	dir, _, digest, reason := p.inspect(home, cutoff, &locks)
+	dir, _, digest, reason := p.inspect(home, &locks)
 	if reason == "" && digest != "" && digest == p.digest {
 		return dir, locks
 	}
@@ -70,7 +71,8 @@ func (p *tempPlan) guard(home *os.Root, cutoff time.Time) (*os.Root, cargoLocks)
 	return nil, nil
 }
 
-func (p *tempPlan) inspect(home *os.Root, cutoff time.Time, locks *cargoLocks) (*os.Root, []candidate, string, string) {
+func (p *tempPlan) inspect(home *os.Root, locks *cargoLocks) (*os.Root, []candidate, string, string) {
+	cutoff := p.cutoff
 	root, err := openTempRoot(p.root)
 	if err != nil {
 		return nil, nil, "", "cannot open temporary root"
@@ -119,6 +121,7 @@ func (p *tempPlan) inspect(home *os.Root, cutoff time.Time, locks *cargoLocks) (
 		return root, nil, "", "cannot safely inspect cache"
 	}
 	var files []candidate
+	var latest time.Time
 	for _, m := range tree.plan {
 		if path.Base(m.rel) == ".git" {
 			return root, nil, "", "nested Git checkout"
@@ -126,8 +129,20 @@ func (p *tempPlan) inspect(home *os.Root, cutoff time.Time, locks *cargoLocks) (
 		if !m.info.Mode().IsRegular() {
 			continue
 		}
-		if !m.info.ModTime().Before(cutoff) || !accessed(m.info).Before(cutoff) {
-			return root, nil, "", "recent cache activity"
+		for _, used := range []time.Time{m.info.ModTime(), accessed(m.info)} {
+			if used.After(latest) {
+				latest = used
+			}
+		}
+	}
+	// Any recently used regular file protects the whole cache. Report the
+	// latest use so the remaining wait is visible.
+	if !latest.Before(cutoff) {
+		return root, nil, "", "recent cache activity · last used " + latest.Local().Format("02 Jan 15:04 MST")
+	}
+	for _, m := range tree.plan {
+		if !m.info.Mode().IsRegular() {
+			continue
 		}
 		name := strings.TrimPrefix(m.rel, p.rel+"/")
 		if !pattern.MatchString(name) || !eligible(m.info, cutoff) || allocated(m.info) > batchLimit {

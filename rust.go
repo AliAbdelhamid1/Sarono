@@ -350,7 +350,11 @@ func scanPolicyAt(home *os.Root, cutoff time.Time, p policy, tempDir string) rep
 		current := r.temp.measure(tempDir)
 		r.Temp = &current
 		if p.allows("temp") {
-			r.planTemp(home, tempDir, cutoff)
+			r.Temp.Hours = p.Days * 24
+			if p.TempHours > 0 {
+				r.Temp.Hours = p.TempHours
+			}
+			r.planTemp(home, tempDir, p.tempCutoff(cutoff))
 		}
 	}
 	if p.allows("rust") {

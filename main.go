@@ -29,6 +29,9 @@ Options for scan, enable and check
   --min-free GiB      Low-space threshold (default 25)
   --days N            Keep files used in the last N days (default 7, minimum 3)
                       Also applies to sarono rust.
+  --temp-hours N      Use a shorter idle period for the temp category only
+                      (24 to 24 × --days hours). Requires --auto temp.
+                      Other categories keep --days.
   --auto LIST         Allow permanent cleanup only below the threshold
                       Comma-separated categories. Omit for alerts only.
                       Include rust for idle worktree compiler caches.
@@ -60,6 +63,7 @@ func options(command string, args []string) (policy, bool, bool, error) {
 		fs.BoolVar(&p.Deep, "deep", false, "")
 		fs.Int64Var(&minimum, "min-free", minimum, "")
 		fs.StringVar(&auto, "auto", "", "")
+		fs.IntVar(&p.TempHours, "temp-hours", 0, "")
 	}
 	if command == "scan" || command == "enable" || command == "check" || command == "rust" {
 		fs.IntVar(&p.Days, "days", 7, "")
@@ -94,6 +98,20 @@ func options(command string, args []string) (policy, bool, bool, error) {
 			p.Auto = append(p.Auto, name)
 		}
 	}
+	var tempHoursSet bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "temp-hours" {
+			tempHoursSet = true
+		}
+	})
+	if tempHoursSet {
+		if p.TempHours < 24 || p.TempHours > p.Days*24 {
+			return p, false, false, errors.New("use --temp-hours 24 up to the --days period")
+		}
+		if !p.allows("temp") {
+			return p, false, false, errors.New("--temp-hours requires --auto with temp")
+		}
+	}
 	return p, files, notify, nil
 }
 
@@ -106,7 +124,7 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 	if p.allows("rust") {
 		r.Rust.show(out, p.Days)
 	}
-	fmt.Fprintf(out, "\nEligible caches after %d days without access or modification\n", p.Days)
+	fmt.Fprintf(out, "\nEligible caches · %s\n", p.retention())
 	var total, selected int64
 	for _, category := range categories() {
 		if (category == "rust" || category == "temp") && !p.allows(category) {
@@ -129,6 +147,9 @@ func preview(out io.Writer, r report, p policy, available int64, files bool) {
 		if p.allows(category) {
 			selected += size
 			mode = "automatic"
+			if category == "temp" && p.TempHours > 0 {
+				mode = fmt.Sprintf("automatic · after %d hours", p.TempHours)
+			}
 		}
 		fmt.Fprintf(out, "  %-8s %11s %7d files   %s\n", category, sizeOf(size), count, mode)
 	}
@@ -262,7 +283,7 @@ func run(args []string) error {
 		if err = agent(home, p, true); err != nil {
 			return err
 		}
-		fmt.Printf("Enabled five-minute checks · %s below %s · keep %d days\n", p.mode(), sizeOf(p.Minimum), p.Days)
+		fmt.Printf("Enabled five-minute checks · %s below %s · %s\n", p.mode(), sizeOf(p.Minimum), p.retention())
 	case "status":
 		if runtime.GOOS == "darwin" {
 			if launchctl("print", fmt.Sprintf("gui/%d/%s", os.Geteuid(), label)) == nil {
@@ -280,7 +301,7 @@ func run(args []string) error {
 			return nil
 		}
 		last := s.Recent[len(s.Recent)-1]
-		fmt.Printf("Last check %s · %s free · target %s · %s · keep %d days\n", last.At.Format(time.RFC822), sizeOf(last.Free), sizeOf(s.Policy.Minimum), s.Policy.mode(), s.Policy.Days)
+		fmt.Printf("Last check %s · %s free · target %s · %s · %s\n", last.At.Format(time.RFC822), sizeOf(last.Free), sizeOf(s.Policy.Minimum), s.Policy.mode(), s.Policy.retention())
 		fmt.Printf("Last scan %s · %s eligible for automatic cleanup\n", s.LastScan.Format(time.RFC822), sizeOf(s.Eligible))
 		if last.Free < s.Policy.Minimum {
 			fmt.Printf("Shortfall · %s to reach the target\n", sizeOf(s.Policy.Minimum-last.Free))

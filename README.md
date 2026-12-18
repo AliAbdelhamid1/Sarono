@@ -118,6 +118,29 @@ Swift has no equivalent Cargo lock. Timestamps and visible processes can
 miss activity, especially with containers or shared builds. Leave `temp`
 disabled for those workloads. The category works without `--deep`.
 
+Temporary caches follow `--days` by default. To trim them sooner while
+keeping the longer period for Rust worktrees and every other category,
+add `--temp-hours`. It accepts 24 hours up to the `--days` period and
+requires `temp` in `--auto`. Preview first, then disable and re-enable
+the login agent to change its settings.
+
+```sh
+sarono scan --auto rust,temp --days 3 --temp-hours 24 --files
+sarono enable --deep --auto rust,temp --days 3 --temp-hours 24 --min-free 25
+```
+
+The shorter period changes only how long a temporary cache must sit idle.
+Every file in the cache must still be older than it by both access and
+modification time, and the marker, lock, open-file, Git and recheck rules
+above still apply. The 5 GiB daily limit stays shared with the other
+categories. With a 24-hour window, a paused build may need to recompile
+if its temporary cache is removed.
+
+With `--auto temp`, `sarono scan` shows the eligible size or protection
+reason for each temporary compiler cache. Recent activity includes the
+last access or modification time. `sarono status` shows the 15 largest
+temporary groups from the last scan.
+
 ### Review cleanup candidates
 
 Run `sarono scan --deep` to include a review in a cache preview. Use
@@ -261,7 +284,9 @@ cleanup stops when free space recovers.
   A confirmed empty batch leaves the allowance available for a later scan.
   A crash or a partial deletion keeps the reservation.
 - Leave files alone if they were accessed **or** modified within the
-  retention period (7 days by default, minimum 3). Filesystem access times
+  retention period (7 days by default, minimum 3). With `--temp-hours`,
+  temporary compiler caches alone use that shorter period (minimum 24
+  hours). Filesystem access times
   can be stale or disabled. A timestamp doesn't prove a file is unused.
 
 The watcher sees overall free space. It measures individual sizes under

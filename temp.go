@@ -29,6 +29,8 @@ type tempReport struct {
 	Groups   []tempGroup
 	Total    int64
 	Skipped  int
+	// Idle period required by --auto temp. Zero when temp is not approved.
+	Hours int `json:",omitempty"`
 }
 
 func tempRoot() string {
@@ -280,6 +282,9 @@ func (r tempReport) show(out io.Writer) {
 	}
 	if r.Skipped > 0 {
 		fmt.Fprintf(out, "  %d temporary entries skipped.\n", r.Skipped)
+	}
+	if r.Hours > 0 {
+		fmt.Fprintf(out, "Compiler caches qualify after %d hours with no access or modification anywhere in the cache.\n", r.Hours)
 	}
 	if r.Total > 0 {
 		fmt.Fprintln(out, "Only idle compiler files can qualify with --auto temp. Executables, archives and Next.js caches are review only.")

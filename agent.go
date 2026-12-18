@@ -31,6 +31,9 @@ func agentXML(executable string, p policy) []byte {
 	if p.Deep {
 		args = append(args, "--deep")
 	}
+	if p.TempHours > 0 {
+		args = append(args, "--temp-hours", strconv.Itoa(p.TempHours))
+	}
 	for _, arg := range args {
 		b.WriteString("<string>")
 		xml.EscapeText(&b, []byte(arg))
